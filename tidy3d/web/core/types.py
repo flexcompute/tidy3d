@@ -58,6 +58,7 @@ class TaskType(str, Enum):
     VOLUME_MESH = "VOLUME_MESH"
     MODAL_CM = "MODAL_CM"
     TERMINAL_CM = "TERMINAL_CM"
+    THERMAL_SYSTEM = "THERMAL_SYSTEM"
 
 
 # Server-side type of an RF-product group (batch) task, reported by the

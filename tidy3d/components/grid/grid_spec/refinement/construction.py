@@ -254,22 +254,12 @@ def from_structures(
         Take into account autodetected minimal PEC gap width when determining ``dl_min``.
 
     """
-    if corner_finder is Undefined:
-        corner_finder = CornerFinderSpec()
-    if corner_refinement is Undefined:
-        corner_refinement = GridRefinement()
-
     all_bounds = tuple(structure.geometry.bounds for structure in structures)
-    rmin = tuple(min(b[i] for b, _ in all_bounds) for i in range(3))
-    rmax = tuple(max(b[i] for _, b in all_bounds) for i in range(3))
-    box = Box.from_bounds(rmin=rmin, rmax=rmax)
-    if axis is None:
-        axis = np.argmin(box.size)
-
-    return cls(
+    return from_bounds(
+        cls,
+        rmin=tuple(min(b[i] for b, _ in all_bounds) for i in range(3)),
+        rmax=tuple(max(b[i] for _, b in all_bounds) for i in range(3)),
         axis=axis,
-        center=box.center,
-        size=box.size,
         min_steps_along_axis=min_steps_along_axis,
         bounds_refinement=bounds_refinement,
         bounds_snapping=bounds_snapping,

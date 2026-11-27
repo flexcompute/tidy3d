@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 from collections import deque
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 import autograd.numpy as np
 from autograd import value_and_grad
+from flexcompute.em.numerical.raw.spatial import active_spacing
 from pydantic import Field, NonNegativeFloat, model_validator
 from scipy.optimize import minimize
 
@@ -27,6 +29,30 @@ if TYPE_CHECKING:
 
     import tidy3d as td
     from tidy3d.compat import Self
+
+
+# eq=False: a generated __eq__ would compare arrays and raise.
+@dataclass(frozen=True, eq=False)
+class FilterAndProjectResult:
+    """One filter-and-project pass: its fields and the settings it ran with.
+
+    ``filtered`` and ``projected`` cover the grid after mirror-symmetry expansion;
+    ``design`` crops ``projected`` back to the input grid and equals what
+    :meth:`FilterAndProject.__call__` returns. ``beta`` and ``eta`` are the values the pass
+    used, call-time overrides included.
+    """
+
+    filtered: NDArray
+    projected: NDArray
+    crop_slices: tuple[slice, ...]
+    beta: float
+    eta: float
+    parametrization: FilterAndProject
+
+    @property
+    def design(self) -> NDArray:
+        """The projected density on the input grid."""
+        return self.projected[self.crop_slices]
 
 
 class FilterAndProject(Tidy3dBaseModel):
@@ -112,6 +138,30 @@ class FilterAndProject(Tidy3dBaseModel):
         np.ndarray
             The filtered and projected array.
         """
+        return self.evaluate(array, beta, eta).design
+
+    def evaluate(
+        self, array: NDArray, beta: float | None = None, eta: float | None = None
+    ) -> FilterAndProjectResult:
+        """Filter and project like ``__call__``, keeping the intermediate fields and settings.
+
+        Penalties such as :class:`.LengthScaleConstraint` take this result, so they see the
+        projection that produced the design, including the ``beta`` and ``eta`` overrides.
+
+        Parameters
+        ----------
+        array : np.ndarray
+            The input array to filter and project.
+        beta : float = None
+            The projection steepness. If None, uses the instance's beta.
+        eta : float = None
+            The projection midpoint. If None, uses the instance's eta.
+
+        Returns
+        -------
+        :class:`.FilterAndProjectResult`
+            The filtered and projected fields with the settings used.
+        """
         crop_slices = tuple(slice(None) for _ in range(array.ndim))
         working_array = array
         if self.symmetry is not None:
@@ -123,12 +173,13 @@ class FilterAndProject(Tidy3dBaseModel):
                 order=1 if self.projection == "ssp1" else 2,
                 periodic=self.padding == "wrap",
             )
-            # Size-only filters use pixel coordinates: one pixel is one spatial unit.
-            spacing = np.atleast_1d(1.0 if self.dl is None else self.dl)
+            spacing = active_spacing(self.dl, working_array.shape)
             if not np.all(np.isfinite(spacing) & (spacing > 0)):
                 raise ValueError("SSP projections require finite, positive grid spacing.")
             if not np.allclose(spacing, spacing[0], rtol=1e-12, atol=0):
-                raise ValueError("SSP projections require equal grid spacing along all axes.")
+                raise ValueError(
+                    "SSP projections require equal grid spacing along the non-singleton axes."
+                )
 
         filter_instance = make_filter(
             radius=self.radius,
@@ -152,8 +203,7 @@ class FilterAndProject(Tidy3dBaseModel):
                 periodic=self.padding == "wrap",
             ).reshape(filtered.shape)
         clip_projected = _straight_through_clip(projected, a_min=0.0, a_max=1.0)
-
-        return clip_projected[crop_slices]
+        return FilterAndProjectResult(filtered, clip_projected, crop_slices, beta, eta, self)
 
 
 def make_filter_and_project(

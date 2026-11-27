@@ -2,12 +2,20 @@
 
 from __future__ import annotations
 
-from abc import ABC, abstractmethod
+from abc import ABC
 from typing import TYPE_CHECKING, Any, ClassVar
 
 import autograd.numpy as np
 import shapely
 from flexcompute.core.validation import raise_first_error
+from flexcompute.geometry.base import (
+    bounds_contain,
+    bounds_intersect,
+    core_forwarder,
+    evaluate_inf_shape,
+)
+from flexcompute.geometry.mesh import MissingGeometryData
+from flexcompute.geometry.polyslab import TracedSectionError
 from flexcompute.geometry.validation.composites import (
     validate_transform_affine,
 )
@@ -21,10 +29,11 @@ from tidy3d.components.autograd.types import PathType
 from tidy3d.components.base import Tidy3dBaseModel, cached_property
 from tidy3d.components.bound_ops import bounds_intersection, bounds_union
 from tidy3d.components.viz.plot_params import plot_params_geometry
-from tidy3d.constants import fp_eps
 from tidy3d.exceptions import (
     AdjointError,
+    DataError,
     SetupError,
+    Tidy3dImportError,
     ValidationError,
 )
 from tidy3d.log import log
@@ -35,8 +44,6 @@ from . import plotting as _plot_methods
 from . import transforms as _transform_methods
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
-
     from flexcompute.geometry.base import GeometryCore
     from numpy.typing import NDArray
     from typing_extensions import Self
@@ -48,7 +55,6 @@ if TYPE_CHECKING:
         Axis,
         Bound,
         Coordinate,
-        Coordinate2D,
         MatrixReal4x4,
         Shapely,
     )
@@ -66,6 +72,19 @@ The vector uses the sample sets' coordinate system. Composites sum their childre
 contributions; explicitly requested child translation paths keep their prefixes.
 """
 
+at_core = core_forwarder(
+    lambda message: log.warning(message),
+    {
+        TracedSectionError: AdjointError,
+        MissingGeometryData: DataError,
+        ImportError: lambda message: Tidy3dImportError(
+            message.replace("'flexcompute-core[trimesh]'", "'tidy3d[trimesh]'")
+        ),
+    },
+)
+"""Decorator for a method that forwards to the core: the core's warnings go to Tidy3D's log, and
+its errors are raised as Tidy3D's."""
+
 
 def _raise_unsupported_traced_geometry_path(
     geometry_name: str,
@@ -81,21 +100,6 @@ def _raise_unsupported_traced_geometry_path(
         field_path=field_path,
         supported_parameters=supported_parameters,
     )
-
-
-_shapely_operations = {
-    "union": shapely.union,
-    "intersection": shapely.intersection,
-    "difference": shapely.difference,
-    "symmetric_difference": shapely.symmetric_difference,
-}
-
-_bit_operations = {
-    "union": lambda a, b: a | b,
-    "intersection": lambda a, b: a & b,
-    "difference": lambda a, b: a & ~b,
-    "symmetric_difference": lambda a, b: a != b,
-}
 
 
 # Validators for geometry classes (defined here instead of validators.py to avoid circular imports)
@@ -122,20 +126,6 @@ class Geometry(Tidy3dBaseModel, ABC):
         """Default parameters for plotting a Geometry object."""
         return plot_params_geometry
 
-    def model_copy(self, *, update: Mapping[str, Any] | None = None, deep: bool = False) -> Self:
-        """Copy the geometry. A copy with updated fields builds its own core.
-
-        Pydantic hands the copy the original's cache, and the geometry rules check the cached
-        core, which describes the original's fields. Other cached values are kept, as for any
-        model.
-        """
-        copied = super().model_copy(update=update, deep=deep)
-        if update:
-            copied._cached_properties = {
-                name: value for name, value in copied._cached_properties.items() if name != "_core"
-            }
-        return copied
-
     @cached_property
     def _core(self) -> GeometryCore:
         """The core geometry this geometry translates to, built once."""
@@ -143,6 +133,7 @@ class Geometry(Tidy3dBaseModel, ABC):
 
         return to_core(self)
 
+    @at_core
     def inside(self, x: NDArray[float], y: NDArray[float], z: NDArray[float]) -> NDArray[bool]:
         """For input arrays ``x``, ``y``, ``z`` of arbitrary but identical shape, return an array
         with the same shape which is ``True`` for every point in zip(x, y, z) that is inside the
@@ -163,26 +154,7 @@ class Geometry(Tidy3dBaseModel, ABC):
             ``True`` for every point that is inside the geometry.
         """
 
-        def point_inside(x: float, y: float, z: float) -> bool:
-            """Returns ``True`` if a single point ``(x, y, z)`` is inside."""
-            shapes_intersect = self.intersections_plane(z=z)
-            loc = self.make_shapely_point(x, y)
-            return any(shape.contains(loc) for shape in shapes_intersect)
-
-        arrays = tuple(map(np.array, (x, y, z)))
-        self._ensure_equal_shape(*arrays)
-        inside = np.zeros((arrays[0].size,), dtype=bool)
-        arrays_flat = map(np.ravel, arrays)
-        for ipt, args in enumerate(zip(*arrays_flat)):
-            inside[ipt] = point_inside(*args)
-        return inside.reshape(arrays[0].shape)
-
-    @staticmethod
-    def _ensure_equal_shape(*arrays: Any) -> None:
-        """Ensure all input arrays have the same shape."""
-        shapes = {np.array(arr).shape for arr in arrays}
-        if len(shapes) > 1:
-            raise ValueError("All coordinate inputs (x, y, z) must have the same shape.")
+        return self._core.inside(x, y, z)
 
     @staticmethod
     def make_shapely_box(minx: float, miny: float, maxx: float, maxy: float) -> shapely.box:
@@ -231,6 +203,7 @@ class Geometry(Tidy3dBaseModel, ABC):
 
         return tuple(inds_in)
 
+    @at_core
     def inside_meshgrid(
         self, x: NDArray[float], y: NDArray[float], z: NDArray[float]
     ) -> NDArray[bool]:
@@ -254,18 +227,9 @@ class Geometry(Tidy3dBaseModel, ABC):
             point that is inside the geometry.
         """
 
-        arrays = tuple(map(np.array, (x, y, z)))
-        if any(arr.ndim != 1 for arr in arrays):
-            raise ValueError("Each of the supplied coordinates (x, y, z) must be 1D.")
-        shape = tuple(arr.size for arr in arrays)
-        is_inside = np.zeros(shape, dtype=bool)
-        inds_inside = self._inds_inside_bounds(*arrays)
-        coords_inside = tuple(arr[ind] for ind, arr in zip(inds_inside, arrays))
-        coords_3d = np.meshgrid(*coords_inside, indexing="ij")
-        is_inside[inds_inside] = self.inside(*coords_3d)
-        return is_inside
+        return self._core.inside_meshgrid(x, y, z)
 
-    @abstractmethod
+    @at_core
     def intersections_tilted_plane(
         self,
         normal: Coordinate,
@@ -286,7 +250,8 @@ class Geometry(Tidy3dBaseModel, ABC):
         to_2D : MatrixReal4x4
             Transformation matrix to apply to resulting shapes.
         cleanup : bool = True
-            If True, removes extremely small features from each polygon's boundary.
+            If True, applies precision-grid cleanup and boundary simplification;
+            features that collapse on the grid are discarded.
         quad_segs : Optional[int] = None
             Number of segments used to discretize circular shapes. If ``None``, uses
             high-quality visualization settings.
@@ -303,7 +268,16 @@ class Geometry(Tidy3dBaseModel, ABC):
             For more details refer to
             `Shapely's Documentation <https://shapely.readthedocs.io/en/stable/project.html>`_.
         """
+        return self._core.intersections_tilted_plane(
+            normal=normal,
+            origin=origin,
+            to_2d=to_2D,
+            cleanup=cleanup,
+            quad_segs=quad_segs,
+            section_tolerance_2d=section_tolerance_2d,
+        )
 
+    @at_core
     def intersections_plane(
         self,
         x: float | None = None,
@@ -324,7 +298,8 @@ class Geometry(Tidy3dBaseModel, ABC):
         z : float = None
             Position of plane in z direction, only one of x,y,z can be specified to define plane.
         cleanup : bool = True
-            If True, removes extremely small features from each polygon's boundary.
+            If True, applies precision-grid cleanup and boundary simplification;
+            features that collapse on the grid are discarded.
         quad_segs : Optional[int] = None
             Number of segments used to discretize circular shapes. If ``None``, uses
             high-quality visualization settings.
@@ -341,17 +316,10 @@ class Geometry(Tidy3dBaseModel, ABC):
             For more details refer to
             `Shapely's Documentation <https://shapely.readthedocs.io/en/stable/project.html>`_.
         """
-        axis, position = self.parse_xyz_kwargs(x=x, y=y, z=z)
-        origin = self.unpop_axis(position, (0, 0), axis=axis)
-        normal = self.unpop_axis(1, (0, 0), axis=axis)
-        to_2D = np.eye(4)
-        if axis != 2:
-            last, indices = self.pop_axis((0, 1, 2), axis)
-            to_2D = to_2D[[*list(indices), last, 3]]
-        return self.intersections_tilted_plane(
-            normal,
-            origin,
-            to_2D,
+        return self._core.intersections_plane(
+            x=x,
+            y=y,
+            z=z,
             cleanup=cleanup,
             quad_segs=quad_segs,
             section_tolerance_2d=section_tolerance_2d,
@@ -394,22 +362,7 @@ class Geometry(Tidy3dBaseModel, ABC):
             Whether the rectangular bounding boxes of the two geometries intersect.
         """
 
-        self_bmin, self_bmax = self.bounds
-        other_bmin, other_bmax = other.bounds
-
-        for smin, omin, smax, omax, strict in zip(
-            self_bmin, other_bmin, self_bmax, other_bmax, strict_inequality
-        ):
-            # are all of other's minimum coordinates less than self's maximum coordinate?
-            in_minus = omin < smax if strict else omin <= smax
-            # are all of other's maximum coordinates greater than self's minimum coordinate?
-            in_plus = omax > smin if strict else omax >= smin
-
-            # if either failed, return False
-            if not all((in_minus, in_plus)):
-                return False
-
-        return True
+        return bounds_intersect(self.bounds, other.bounds, strict=tuple(strict_inequality))
 
     def contains(
         self, other: Geometry, strict_inequality: tuple[bool, bool, bool] = [False, False, False]
@@ -433,22 +386,7 @@ class Geometry(Tidy3dBaseModel, ABC):
             box of ``self``.
         """
 
-        self_bmin, self_bmax = self.bounds
-        other_bmin, other_bmax = other.bounds
-
-        for smin, omin, smax, omax, strict in zip(
-            self_bmin, other_bmin, self_bmax, other_bmax, strict_inequality
-        ):
-            # are all of other's minimum coordinates greater than self's minimim coordinate?
-            in_minus = omin > smin if strict else omin >= smin
-            # are all of other's maximum coordinates less than self's maximum coordinate?
-            in_plus = omax < smax if strict else omax <= smax
-
-            # if either failed, return False
-            if not all((in_minus, in_plus)):
-                return False
-
-        return True
+        return bounds_contain(self.bounds, other.bounds, strict=tuple(strict_inequality))
 
     def intersects_plane(
         self, x: float | None = None, y: float | None = None, z: float | None = None
@@ -473,6 +411,7 @@ class Geometry(Tidy3dBaseModel, ABC):
         axis, position = self.parse_xyz_kwargs(x=x, y=y, z=z)
         return self.intersects_axis_position(axis, position)
 
+    @at_core
     def intersects_axis_position(
         self, axis: int, position: float, section_tolerance_2d: bool = False
     ) -> bool:
@@ -493,27 +432,33 @@ class Geometry(Tidy3dBaseModel, ABC):
         bool
             Whether this geometry intersects the plane.
         """
-        min_bound = self.bounds[0][axis]
-        max_bound = self.bounds[1][axis]
-        if min_bound <= position <= max_bound:
-            return True
-        if section_tolerance_2d and np.isclose(min_bound, max_bound, rtol=fp_eps, atol=fp_eps):
-            return bool(
-                np.isclose(position, min_bound, rtol=fp_eps, atol=fp_eps)
-                or np.isclose(position, max_bound, rtol=fp_eps, atol=fp_eps)
-            )
-        return False
+        return self._core.intersects_axis_position(
+            axis, position, section_tolerance_2d=section_tolerance_2d
+        )
 
-    @cached_property
-    @abstractmethod
+    @property
     def bounds(self) -> Bound:
         """Returns bounding box min and max coordinates.
 
+        The bounds always contain the geometry but may be larger than it, for example for a
+        :class:`~tidy3d.PolySlab` with dilation or a sidewall angle.
+
         Returns
         -------
-        tuple[float, float, float], tuple[float, float float]
+        tuple[float, float, float], tuple[float, float, float]
             Min and max bounds packaged as ``(minx, miny, minz), (maxx, maxy, maxz)``.
         """
+        return self._core.bounds
+
+    @at_core
+    def _volume(self, bounds: Bound) -> float:
+        """Returns object's volume within given bounds."""
+        return self._core.volume(bounds)
+
+    @at_core
+    def _surface_area(self, bounds: Bound) -> float:
+        """Returns object's surface area within given bounds."""
+        return self._core.surface_area(bounds)
 
     @staticmethod
     def bounds_intersection(bounds1: Bound, bounds2: Bound) -> Bound:
@@ -540,31 +485,8 @@ class Geometry(Tidy3dBaseModel, ABC):
 
     @cached_property
     def zero_dims(self) -> list[Axis]:
-        """A list of axes along which the :class:`~tidy3d.Geometry` is zero-sized based on its bounds."""
-        zero_dims = []
-        for dim in range(3):
-            if self.bounds[1][dim] == self.bounds[0][dim]:
-                zero_dims.append(dim)
-        return zero_dims
-
-    def _pop_bounds(self, axis: Axis) -> tuple[Coordinate2D, tuple[Coordinate2D, Coordinate2D]]:
-        """Returns min and max bounds in plane normal to and tangential to ``axis``.
-
-        Parameters
-        ----------
-        axis : int
-            Integer index into 'xyz' (0,1,2).
-
-        Returns
-        -------
-        tuple[float, float], tuple[tuple[float, float], tuple[float, float]]
-            Bounds along axis and a tuple of bounds in the ordered planar coordinates.
-            Packed as ``(zmin, zmax), ((xmin, ymin), (xmax, ymax))``.
-        """
-        b_min, b_max = self.bounds
-        zmin, (xmin, ymin) = self.pop_axis(b_min, axis=axis)
-        zmax, (xmax, ymax) = self.pop_axis(b_max, axis=axis)
-        return (zmin, zmax), ((xmin, ymin), (xmax, ymax))
+        """A list of axes along which the :class:`~tidy3d.Geometry` is zero-sized."""
+        return list(self._core.zero_dims)
 
     @staticmethod
     def _get_center(pt_min: float, pt_max: float) -> float:
@@ -678,16 +600,15 @@ class Geometry(Tidy3dBaseModel, ABC):
     kspace_2_sph = staticmethod(_transform_methods.kspace_2_sph)
 
     # Plotting and measures
-    plot = _plot_methods.plot
+    plot = at_core(_plot_methods.plot)
     plot_shape = _plot_methods.plot_shape
     plot_shapes = _plot_methods.plot_shapes
     _do_not_intersect = staticmethod(_plot_methods._do_not_intersect)
     _get_plot_labels = staticmethod(_plot_methods._get_plot_labels)
-    _get_plot_limits = _plot_methods._get_plot_limits
     add_ax_lims = _plot_methods.add_ax_lims
     add_ax_labels_and_title = staticmethod(_plot_methods.add_ax_labels_and_title)
     _evaluate_inf = staticmethod(_plot_methods._evaluate_inf)
-    evaluate_inf_shape = staticmethod(_plot_methods.evaluate_inf_shape)
+    evaluate_inf_shape = staticmethod(evaluate_inf_shape)
     pop_axis = staticmethod(_plot_methods.pop_axis)
     unpop_axis = staticmethod(_plot_methods.unpop_axis)
     parse_xyz_kwargs = staticmethod(_plot_methods.parse_xyz_kwargs)
@@ -696,9 +617,7 @@ class Geometry(Tidy3dBaseModel, ABC):
     rotate_points = staticmethod(_plot_methods.rotate_points)
     reflect_points = _plot_methods.reflect_points
     volume = _plot_methods.volume
-    _volume = _plot_methods._volume
     surface_area = _plot_methods.surface_area
-    _surface_area = _plot_methods._surface_area
 
     # GDS
     load_gds_vertices_gdstk = staticmethod(_gds_methods.load_gds_vertices_gdstk)

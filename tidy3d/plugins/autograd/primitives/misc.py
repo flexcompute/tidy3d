@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import autograd.numpy as anp
 from autograd.extend import defjvp, defvjp, primitive
-from flexcompute.core._migration.em.numerical.raw.spatial import gaussian_filter
+from flexcompute.em.numerical.raw.spatial import gaussian_filter
 
 __all__ = ["gaussian_filter"]
 

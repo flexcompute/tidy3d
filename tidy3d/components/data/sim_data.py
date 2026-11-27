@@ -16,7 +16,8 @@ from typing import TYPE_CHECKING, Annotated, Any, TypeVar, Union, get_args, get_
 import h5py
 import numpy as np
 import xarray as xr
-from flexcompute.core._migration.em.numerical.raw import (
+from flexcompute.em.numerical.raw import field_data as field_data_numerics
+from flexcompute.em.numerical.raw import (
     source_normalization as source_normalization_numerics,
 )
 from pydantic import Field, ValidationError
@@ -28,6 +29,7 @@ from tidy3d.components.autograd.source_factory import (
 )
 from tidy3d.components.base import (
     _LAZY_PROXY_UNHANDLED,
+    TRACED_FIELD_KEYS_ATTR,
     Tidy3dBaseModel,
     _make_lazy_proxy,
     cached_property,
@@ -447,8 +449,8 @@ class AbstractYeeGridSimulationData(AbstractSimulationData, ABC):
     def _get_poynting_vector(self, field_monitor_data: AbstractFieldData) -> xr.Dataset:
         """return ``xarray.Dataset`` of the Poynting vector at Yee cell centers.
 
-        Calculated values represent the instantaneous Poynting vector for time-domain fields and the
-        complex vector for frequency-domain: ``S = 1/2 E × conj(H)``.
+        Time-domain fields give the instantaneous vector ``S = Re(E) × Re(H)``.
+        Frequency-domain fields give the complex vector ``S = 1/2 E × conj(H)``.
 
         Only the available components are returned, e.g., if the indicated monitor doesn't include
         field component `"Ex"`, then `"Sy"` and `"Sz"` will not be calculated.
@@ -484,9 +486,9 @@ class AbstractYeeGridSimulationData(AbstractSimulationData, ABC):
             h_1 = field_dataset.data_vars["H" + dim_1]
             h_2 = field_dataset.data_vars["H" + dim_2]
             poynting_components["S" + dim] = (
-                e_1 * h_2 - e_2 * h_1
+                field_data_numerics.instantaneous_poynting(e_1, e_2, h_1, h_2)
                 if time_domain
-                else 0.5 * (e_1 * h_2.conj() - e_2 * h_1.conj())
+                else field_data_numerics.complex_poynting(e_1, e_2, h_1, h_2)
             )
 
             # 2D monitors have grid correction factors that can be different from 1. For Poynting,
@@ -502,8 +504,8 @@ class AbstractYeeGridSimulationData(AbstractSimulationData, ABC):
     def get_poynting_vector(self, field_monitor_name: str) -> xr.Dataset:
         """return ``xarray.Dataset`` of the Poynting vector at Yee cell centers.
 
-        Calculated values represent the instantaneous Poynting vector for time-domain fields and the
-        complex vector for frequency-domain: ``S = 1/2 E × conj(H)``.
+        Time-domain fields give the instantaneous vector ``S = Re(E) × Re(H)``.
+        Frequency-domain fields give the complex vector ``S = 1/2 E × conj(H)``.
 
         Only the available components are returned, e.g., if the indicated monitor doesn't include
         field component `"Ex"`, then `"Sy"` and `"Sz"` will not be calculated.
@@ -540,7 +542,8 @@ class AbstractYeeGridSimulationData(AbstractSimulationData, ABC):
         val : Literal['real', 'imag', 'abs', 'abs^2', 'phase'] = 'real'
             Which part of the field to plot.
         phase : float = 0.0
-            Optional phase to apply to result
+            Optional phase to apply to electric and magnetic fields. Poynting quantities
+            are unchanged because a global field phase cancels in ``E x H*``.
 
         Returns
         -------
@@ -571,7 +574,8 @@ class AbstractYeeGridSimulationData(AbstractSimulationData, ABC):
         val : Literal['real', 'imag', 'abs', 'abs^2', 'phase'] = 'real'
             Which part of the field to plot.
         phase : float = 0.0
-            Optional phase to apply to result
+            Optional phase to apply to electric and magnetic fields. Poynting quantities
+            are unchanged because a global field phase cancels in ``E x H*``.
 
         Returns
         -------
@@ -581,6 +585,7 @@ class AbstractYeeGridSimulationData(AbstractSimulationData, ABC):
         """
 
         if field_name[0] == "S":
+            # A global field phase cancels in E x H*, so Poynting data is unchanged.
             dataset = self._get_poynting_vector(field_monitor_data)
             if len(field_name) > 1:
                 if field_name in dataset:
@@ -591,8 +596,6 @@ class AbstractYeeGridSimulationData(AbstractSimulationData, ABC):
         else:
             dataset = self._at_boundaries(field_monitor_data)
 
-        dataset = self.apply_phase(data=dataset, phase=phase)
-
         if field_name in ("E", "H", "S"):
             # Gather vector components
             required_components = [field_name + c for c in "xyz"]
@@ -601,7 +604,9 @@ class AbstractYeeGridSimulationData(AbstractSimulationData, ABC):
                     f"Field monitor must contain '{field_name}x', '{field_name}y', and "
                     f"'{field_name}z' fields to compute '{field_name}'."
                 )
-            field_components = (dataset[c] for c in required_components)
+            if field_name != "S":
+                dataset = self.apply_phase(dataset[required_components], phase)
+            field_components = [dataset[c] for c in required_components]
 
             # Apply the requested transformation
             val = val.lower()
@@ -668,14 +673,7 @@ class AbstractYeeGridSimulationData(AbstractSimulationData, ABC):
         # displacement components directly, so the categorical structure-index maps are never
         # interpolated.
         colocated = field_monitor_data._colocate_axes(field_monitor_data._displacement_components())
-        # phase each component separately: ``apply_phase`` cannot inspect an ``xr.Dataset`` and
-        # would silently drop the phase (see its docstring)
-        dataset = xr.Dataset(
-            {
-                name: self.apply_phase(data=component, phase=phase)
-                for name, component in colocated.items()
-            }
-        )
+        dataset = self.apply_phase(data=xr.Dataset(colocated), phase=phase)
 
         d_components = (dataset[c] for c in ("Dx", "Dy", "Dz"))
         val = val.lower()
@@ -733,20 +731,6 @@ class AbstractYeeGridSimulationData(AbstractSimulationData, ABC):
         return suffix in {".hdf5", ".h5"} and group_path == "/"
 
     @classmethod
-    def _lazy_proxy_monitor_selection(
-        cls, lazy_state: dict[str, Any], model_dict: dict[str, Any]
-    ) -> tuple[list[dict[str, Any]], tuple[int, ...]]:
-        """Return raw monitor dictionaries and selected indices from lazy-file metadata."""
-
-        monitor_dicts = model_dict["simulation"]["monitors"]
-        requested_monitor_names = lazy_state.get("_lazy_monitor_names")
-        if requested_monitor_names is None:
-            selected_indices = tuple(range(len(monitor_dicts)))
-        else:
-            selected_indices = cls._selected_monitor_indices(monitor_dicts, requested_monitor_names)
-        return monitor_dicts, selected_indices
-
-    @classmethod
     def _lazy_proxy_ensure_monitor_data_map(cls, lazy_state: dict[str, Any]) -> None:
         """Build a lazy monitor-data map without validating simulation monitor metadata."""
 
@@ -758,14 +742,17 @@ class AbstractYeeGridSimulationData(AbstractSimulationData, ABC):
             group_path=cls._construct_group_path(lazy_state["_lazy_group_path"]),
             load_data_arrays=False,
         )
-        monitor_dicts, selected_indices = cls._lazy_proxy_monitor_selection(lazy_state, model_dict)
-        selected_monitor_names = tuple(monitor_dicts[index]["name"] for index in selected_indices)
+        data_dicts = model_dict["data"]
+        stored_monitors = [data_dict["monitor"] for data_dict in data_dicts]
+        data_indices = cls._selected_monitor_indices(
+            stored_monitors, lazy_state.get("_lazy_monitor_names"), stored_results=True
+        )
+        selected_monitor_names = tuple(stored_monitors[index]["name"] for index in data_indices)
         lazy_state["_lazy_selected_monitor_names"] = selected_monitor_names
         lazy_state["_lazy_monitor_data"] = {}
         # Keep only selected monitor metadata, not the full scene.
         lazy_state["_lazy_monitor_metadata"] = {
-            monitor_dicts[index]["name"]: (index, model_dict["data"][index])
-            for index in selected_indices
+            stored_monitors[index]["name"]: (index, data_dicts[index]) for index in data_indices
         }
         lazy_state["_lazy_monitor_data_map"] = _LazyMonitorDataMap(
             selected_monitor_names,
@@ -784,14 +771,16 @@ class AbstractYeeGridSimulationData(AbstractSimulationData, ABC):
             group_path=cls._construct_group_path(lazy_state["_lazy_group_path"]),
             load_data_arrays=False,
         )
-        monitor_dicts, selected_indices = cls._lazy_proxy_monitor_selection(lazy_state, model_dict)
-        cls._load_selected_simulation_data_arrays(
-            lazy_state["_lazy_fname"], model_dict, selected_indices
+        simulation_monitors = model_dict["simulation"]["monitors"]
+        simulation_indices = cls._selected_monitor_indices(
+            simulation_monitors, lazy_state.get("_lazy_monitor_names")
         )
-        if lazy_state.get("_lazy_monitor_names") is not None:
-            model_dict["simulation"]["monitors"] = [
-                monitor_dicts[index] for index in selected_indices
-            ]
+        cls._load_selected_simulation_data_arrays(
+            lazy_state["_lazy_fname"], model_dict, simulation_indices
+        )
+        model_dict["simulation"]["monitors"] = [
+            simulation_monitors[index] for index in simulation_indices
+        ]
 
         simulation_type = cls.model_fields["simulation"].annotation
         lazy_state["_lazy_simulation"] = simulation_type.model_validate(model_dict["simulation"])
@@ -857,10 +846,19 @@ class AbstractYeeGridSimulationData(AbstractSimulationData, ABC):
 
     @staticmethod
     def _selected_monitor_indices(
-        monitor_dicts: list[dict[str, Any]], monitor_names: str | list[str] | tuple[str, ...]
+        monitor_dicts: list[dict[str, Any]],
+        monitor_names: str | list[str] | tuple[str, ...] | None,
+        *,
+        stored_results: bool = False,
     ) -> tuple[int, ...]:
-        """Return monitor indices selected by name, preserving file order."""
+        """Return indices of requested entries in ``monitor_dicts`` order (all for ``None``).
 
+        Raise ``ValueError`` if a requested name is missing, identifying absent stored results
+        when ``stored_results=True``. Simulation monitor indices select simulation metadata;
+        stored-data monitor indices select result groups.
+        """
+        if monitor_names is None:
+            return tuple(range(len(monitor_dicts)))
         if isinstance(monitor_names, str):
             requested_names = (monitor_names,)
         else:
@@ -876,7 +874,8 @@ class AbstractYeeGridSimulationData(AbstractSimulationData, ABC):
         missing_names = [name for name in requested_names if name not in found_names]
         if missing_names:
             missing = ", ".join(repr(name) for name in missing_names)
-            raise ValueError(f"Monitor name(s) not found in data file: {missing}.")
+            detail = "have no stored results" if stored_results else "not found in simulation"
+            raise ValueError(f"Monitor name(s) {detail}: {missing}.")
 
         return selected_indices
 
@@ -923,6 +922,11 @@ class AbstractYeeGridSimulationData(AbstractSimulationData, ABC):
         **model_validate_kwargs
             Keyword arguments passed to pydantic's ``model_validate`` method when loading model.
 
+        Raises
+        ------
+        ValueError
+            If the requested monitor has no stored data, even if present in the simulation.
+
         Returns
         -------
         :class:`MonitorData`
@@ -930,7 +934,7 @@ class AbstractYeeGridSimulationData(AbstractSimulationData, ABC):
 
         Example
         -------
-        >>> field_data = your_simulation_data.from_file(fname='folder/data.hdf5', mnt_name="field") # doctest: +SKIP
+        >>> field_data = your_simulation_data.mnt_data_from_file(fname='folder/data.hdf5', mnt_name="field") # doctest: +SKIP
         """
 
         if pathlib.Path(fname).suffix not in {".hdf5", ".h5"}:
@@ -941,12 +945,13 @@ class AbstractYeeGridSimulationData(AbstractSimulationData, ABC):
             if "data" not in f_handle:
                 raise ValueError(f"could not find data in the supplied file {fname}")
 
-            # get the monitor list from the json string
             json_string = json_string_from_hdf5(f_handle)
             json_dict = json.loads(json_string)
-            monitor_list = json_dict["simulation"]["monitors"]
+            stored_monitors = [data_dict["monitor"] for data_dict in json_dict["data"]]
 
-            monitor_index = cls._selected_monitor_indices(monitor_list, mnt_name)[0]
+            monitor_index = cls._selected_monitor_indices(
+                stored_monitors, mnt_name, stored_results=True
+            )[0]
             return cls._monitor_data_from_hdf5(
                 f_handle,
                 monitor_index,
@@ -1000,6 +1005,13 @@ class AbstractYeeGridSimulationData(AbstractSimulationData, ABC):
 
         With ``lazy=True``, the file must remain unchanged while the lazy object is in use.
         Create a new lazy object after modifying or replacing the file.
+
+        Selected results retain their stored data order, and selected simulation monitors
+        retain their simulation metadata order, independently of the requested name order.
+        An empty ``monitor_names`` sequence selects no monitors or results.
+
+        Requested names must have stored result data. A monitor present only in the simulation
+        metadata raises ``ValueError`` (on access when loading lazily).
         """
 
         if monitor_names is None:
@@ -1010,6 +1022,8 @@ class AbstractYeeGridSimulationData(AbstractSimulationData, ABC):
                 on_load=on_load,
                 **parse_obj_kwargs,
             )
+
+        monitor_names = (monitor_names,) if isinstance(monitor_names, str) else tuple(monitor_names)
 
         if pathlib.Path(fname).suffix not in {".hdf5", ".h5"}:
             raise ValueError("'monitor_names' only works with '.hdf5' or '.h5' files.")
@@ -1023,18 +1037,23 @@ class AbstractYeeGridSimulationData(AbstractSimulationData, ABC):
             return Proxy(fname, group_path, parse_obj_kwargs, monitor_names=monitor_names)
 
         model_dict = cls.dict_from_file(fname=fname, group_path=group_path, load_data_arrays=False)
-        monitor_dicts = model_dict["simulation"]["monitors"]
-        selected_indices = cls._selected_monitor_indices(monitor_dicts, monitor_names)
+        simulation_monitors = model_dict["simulation"]["monitors"]
+        simulation_indices = cls._selected_monitor_indices(simulation_monitors, monitor_names)
+        data_indices = cls._selected_monitor_indices(
+            [data_dict["monitor"] for data_dict in model_dict["data"]],
+            monitor_names,
+            stored_results=True,
+        )
 
-        selected_roots = {f"data/{index}" for index in selected_indices}
-        selected_index_set = set(selected_indices)
+        selected_roots = {f"data/{index}" for index in data_indices}
+        simulation_index_set = set(simulation_indices)
 
         def should_load_path(subpath: str) -> bool:
             normalized_subpath = subpath.strip("/")
             path_parts = normalized_subpath.split("/")
             if len(path_parts) >= 3 and path_parts[:2] == ["simulation", "monitors"]:
                 try:
-                    return int(path_parts[2]) in selected_index_set
+                    return int(path_parts[2]) in simulation_index_set
                 except ValueError:
                     return False
             if not normalized_subpath.startswith("data/"):
@@ -1052,8 +1071,10 @@ class AbstractYeeGridSimulationData(AbstractSimulationData, ABC):
             should_load_path=should_load_path,
         )
 
-        model_dict["simulation"]["monitors"] = [monitor_dicts[index] for index in selected_indices]
-        model_dict["data"] = [model_dict["data"][index] for index in selected_indices]
+        model_dict["simulation"]["monitors"] = [
+            simulation_monitors[index] for index in simulation_indices
+        ]
+        model_dict["data"] = [model_dict["data"][index] for index in data_indices]
 
         obj = cls._validate_model_dict(model_dict, **parse_obj_kwargs)
         if on_load is not None:
@@ -1061,21 +1082,48 @@ class AbstractYeeGridSimulationData(AbstractSimulationData, ABC):
         return obj
 
     @staticmethod
-    def apply_phase(data: xr.DataArray | xr.Dataset, phase: float = 0.0) -> xr.DataArray:
-        """Apply a phase to xarray data.
+    def apply_phase(
+        data: xr.DataArray | xr.Dataset, phase: float = 0.0
+    ) -> xr.DataArray | xr.Dataset:
+        """Return xarray data shifted by a global phase without modifying the input.
 
-        Note: pass a :class:`xarray.DataArray`. A ``Dataset`` inherits ``Mapping.values``, so the
-        complex check below reads a bound method instead of the underlying arrays and the phase is
-        silently dropped -- phase each data variable individually instead.
+        Parameters
+        ----------
+        data : xarray.DataArray or xarray.Dataset
+            Complex-dtype arrays or Dataset variables are multiplied by ``exp(1j * phase)``,
+            including arrays whose imaginary values are all zero. Real variables are unchanged.
+        phase : float = 0.0
+            Phase shift in radians.
+
+        Returns
+        -------
+        xarray.DataArray or xarray.Dataset
+            Phased data with the same container type, dtypes and attributes. Use this return
+            value; the input is not modified. Zero phase returns the original object.
+
+        Notes
+        -----
+        A nonzero phase emits one warning if the input has no complex-valued data. Mixed
+        Datasets phase their complex variables without warnings for unchanged real variables.
         """
         if phase != 0.0:
-            if np.any(np.iscomplex(data.values)):
-                data *= np.exp(1j * phase)
-            else:
-                log.warning(
-                    f"Non-zero phase of {phase} specified but the data being plotted is "
-                    "real-valued. The phase will be ignored in the plot."
-                )
+            if isinstance(data, xr.Dataset):
+                complex_variables = [
+                    name
+                    for name, variable in data.data_vars.items()
+                    if np.iscomplexobj(variable.data)
+                ]
+                if complex_variables:
+                    phased = data.copy(deep=False)
+                    for name in complex_variables:
+                        phased[name] = AbstractYeeGridSimulationData.apply_phase(data[name], phase)
+                    return phased
+            elif np.iscomplexobj(data.data):
+                phase_factor = np.exp(1j * phase).astype(data.dtype)
+                return data.copy(deep=False, data=data.data * phase_factor)
+            log.warning(
+                f"Non-zero phase of {phase} specified for real-valued data; the phase will be ignored."
+            )
         return data
 
     def plot_field_monitor_data(
@@ -1116,7 +1164,9 @@ class AbstractYeeGridSimulationData(AbstractSimulationData, ABC):
             Must be between 0 and 1 (inclusive).
         phase : float = 0.0
             Optional phase (radians) to apply to the fields.
-            Only has an effect on frequency-domain fields.
+            Only has an effect on frequency-domain fields; Poynting quantities (``S``,
+            ``Sx``, ``Sy``, ``Sz``) are unchanged because a global field phase cancels in
+            ``E x H*``.
         robust : bool = True
             If True and vmin or vmax are absent, uses the 2nd and 98th percentiles of the data
             to compute the color limits. This helps in visualizing the field patterns especially
@@ -1324,7 +1374,9 @@ class AbstractYeeGridSimulationData(AbstractSimulationData, ABC):
             Must be between 0 and 1 (inclusive).
         phase : float = 0.0
             Optional phase (radians) to apply to the fields.
-            Only has an effect on frequency-domain fields.
+            Only has an effect on frequency-domain fields; Poynting quantities (``S``,
+            ``Sx``, ``Sy``, ``Sz``) are unchanged because a global field phase cancels in
+            ``E x H*``.
         robust : bool = True
             If True and vmin or vmax are absent, uses the 2nd and 98th percentiles of the data
             to compute the color limits. This helps in visualizing the field patterns especially
@@ -2231,9 +2283,6 @@ class SimulationData(AbstractYeeGridSimulationData):
     def _process_adjoint_sources_pca(self, adj_srcs: list[SourceType]) -> list[AdjointSourceInfo]:
         """Reduce FieldData current sources with PCA when it lowers the group count."""
 
-        if any(self.simulation.symmetry):
-            return self._process_adjoint_sources_standard(adj_srcs)
-
         pca_infos, leftover_infos, baseline_infos = self._pca_adjoint_infos_with_leftovers(adj_srcs)
         adjoint_infos = [*pca_infos, *leftover_infos]
 
@@ -2360,15 +2409,7 @@ class SimulationData(AbstractYeeGridSimulationData):
     def _process_adjoint_sources_temporal(
         self, adj_srcs: list[SourceType]
     ) -> list[AdjointSourceInfo]:
-        """Use the combined temporal simulation, or standard grouping if it fails.
-
-        Simulations using symmetry take standard grouping, matching the spatial
-        reduction: each mode carries its own time waveform, so the injected current is
-        symmetric at every instant only if every mode is individually symmetric.
-        """
-
-        if any(self.simulation.symmetry):
-            return self._process_adjoint_sources_standard(adj_srcs)
+        """Use the combined temporal simulation, or standard grouping if it fails."""
 
         # the combined plan needs at least one group, so a baseline already down to one
         # cannot be beaten and the synthesis would be discarded whatever it produced
@@ -2399,18 +2440,9 @@ class SimulationData(AbstractYeeGridSimulationData):
         separate short simulations parallelize well and skip synthesis risk. Larger
         plans attempt the single combined temporal simulation, falling back to the
         PCA-versus-standard comparison when the synthesis fails its gates.
-
-        Simulations using symmetry take standard grouping, matching the spatial
-        reduction. Each spatial mode is injected with its own time waveform, so the
-        total current is symmetric at every instant only if every mode is individually
-        symmetric, which the decomposition does not guarantee -- combining the modes
-        into one simulation does not recover that.
         """
 
         from tidy3d.config import config
-
-        if any(self.simulation.symmetry):
-            return self._process_adjoint_sources_standard(adj_srcs)
 
         # only this path may reach the temporal branch, so only this path collects the
         # decompositions for it; the spatial-only mode keeps skipping the projections
@@ -2449,7 +2481,13 @@ class SimulationData(AbstractYeeGridSimulationData):
         return planned_infos
 
     def _process_adjoint_sources(self, adj_srcs: list[SourceType]) -> list[AdjointSourceInfo]:
-        """Compute final adjoint source infos, optionally reducing FieldData current sources."""
+        """Compute final adjoint source infos, optionally reducing FieldData current sources.
+
+        Simulation ``symmetry`` needs no special handling: FieldData adjoint sources hold
+        only the stored (reduced-domain) samples, which the solver mirrors into the
+        symmetry sector. Every linear combination of them, including each PCA mode with
+        its own waveform, is mirrored the same way.
+        """
 
         from tidy3d.config import config
 
@@ -2955,6 +2993,9 @@ def make_adjoint_simulation(
 
     # fields to update the 'fwd' simulation with to make it 'adj'
     sim_adj_update_dict = {
+        "attrs": {
+            key: value for key, value in sim_original.attrs.items() if key != TRACED_FIELD_KEYS_ATTR
+        },
         "sources": adjoint_source_info.sources,
         "boundary_spec": bc_adj,
         "monitors": monitors,

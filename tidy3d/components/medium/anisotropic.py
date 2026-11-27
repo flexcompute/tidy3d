@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 import autograd.numpy as np
-from flexcompute.core._migration.em.numerical.raw import medium as medium_numerics
+from flexcompute.em.numerical.raw import medium as medium_numerics
 from pydantic import (
     Field,
     model_validator,
@@ -43,6 +43,7 @@ from .base import (
     ensure_freq_in_range,
 )
 from .isotropic import Medium, PECMedium, PMCMedium
+from .viz import plot_elements_nk
 
 
 class AnisotropicMedium(AbstractMedium):
@@ -159,6 +160,26 @@ class AnisotropicMedium(AbstractMedium):
         eps_zz = self.zz.eps_model(frequency)
         return (eps_xx, eps_yy, eps_zz)
 
+    @ensure_freq_in_range
+    def eps_diagonal_numerical(self, frequency: float) -> tuple[complex, complex, complex]:
+        """Diagonal permittivity for meshing and runtime estimation.
+
+        Parameters
+        ----------
+        frequency : float
+            Frequency to evaluate permittivity at (Hz).
+
+        Returns
+        -------
+        tuple[complex, complex, complex]
+            Each component's numerical permittivity, with PEC and lossy-metal
+            components represented by unity.
+        """
+        return tuple(
+            comp.eps_diagonal_numerical(frequency)[axis]
+            for axis, comp in enumerate((self.xx, self.yy, self.zz))
+        )
+
     def eps_comp(self, row: Axis, col: Axis, frequency: float) -> complex:
         """Single component the complex-valued permittivity tensor as a function of frequency.
 
@@ -217,21 +238,7 @@ class AnisotropicMedium(AbstractMedium):
     @add_ax_if_none
     def plot(self, freqs: float, ax: Ax = None) -> Ax:
         """Plot n, k of a :class:`.Medium` as a function of frequency."""
-
-        freqs = np.array(freqs)
-        freqs_thz = freqs / 1e12
-
-        for label, medium_component in self.elements.items():
-            eps_complex = medium_component.eps_model(freqs)
-            n, k = AbstractMedium.eps_complex_to_nk(eps_complex)
-            ax.plot(freqs_thz, n, label=f"n, eps_{label}")
-            ax.plot(freqs_thz, k, label=f"k, eps_{label}")
-
-        ax.set_xlabel("frequency (THz)")
-        ax.set_title("medium dispersion")
-        ax.legend()
-        ax.set_aspect("auto")
-        return ax
+        return plot_elements_nk(self.elements, freqs, ax)
 
     @property
     def elements(self) -> dict[str, IsotropicUniformMediumType]:
@@ -240,7 +247,7 @@ class AnisotropicMedium(AbstractMedium):
 
     @cached_property
     def is_pec(self) -> bool:
-        """Whether the medium is a PEC."""
+        """Whether any component is PEC."""
         return any(self.is_comp_pec(i) for i in range(3))
 
     @cached_property
@@ -249,7 +256,7 @@ class AnisotropicMedium(AbstractMedium):
         return any(self.is_comp_pmc(i) for i in range(3))
 
     def is_comp_pec(self, comp: Axis) -> bool:
-        """Whether the medium is a PEC."""
+        """Whether the specified diagonal component is PEC."""
         return isinstance(self.components[["xx", "yy", "zz"][comp]], PECMedium)
 
     def is_comp_pmc(self, comp: Axis) -> bool:

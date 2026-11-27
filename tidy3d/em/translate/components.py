@@ -20,6 +20,7 @@ from tidy3d.em.translate.core_log import relay_core_log
 from tidy3d.em.translate.map import (
     COMPONENT_ERROR_TYPES,
     COMPONENT_SCOPES,
+    COMPONENT_WARNINGS_CONSOLIDATED,
     COMPONENT_WARNINGS_LOGGED_ONCE,
     INHERITED_SCOPES,
     resolve,
@@ -218,14 +219,17 @@ def _present(
     path raises there: a mapped type in Pydantic's ``Value error, `` form with the value at
     the path as its input, otherwise the bare message through the model's location helper.
     An error without a path raises its mapped type, ``ValueError`` by default. A warning whose
-    code is in ``COMPONENT_WARNINGS_LOGGED_ONCE`` logs once per session. With ``consolidate``,
-    consecutive warnings with one code log in one ``with log`` block, so the first logs and the
-    rest are counted.
+    code is in ``COMPONENT_WARNINGS_LOGGED_ONCE`` logs once per session. With ``consolidate``, or
+    for a code in ``COMPONENT_WARNINGS_CONSOLIDATED``, consecutive warnings with one code log in
+    one ``with log`` block, so the first logs and the rest are counted.
     """
     pending: list[ValidationDiagnostic] = []
 
     def flush() -> None:
-        with log if consolidate and len(pending) > 1 else nullcontext():
+        together = len(pending) > 1 and (
+            consolidate or pending[0].code in COMPONENT_WARNINGS_CONSOLIDATED
+        )
+        with log if together else nullcontext():
             for item in pending:
                 log.warning(
                     item.message,
@@ -304,6 +308,56 @@ class _PassedValues(tuple):
 _TRANSLATED_SCHEMA = "_translated_schema"
 
 
+def _remember_validated_grid(model: Tidy3dBaseModel, schema: Any) -> None:
+    """Seed an immutable FDTD or EME simulation's grid with the one its validation built in core.
+
+    Only the client grid and snapping lines survive construction, not the translated simulation.
+    A copy with updated fields clears the cache, so it builds its own. An EME simulation's grid is
+    the grid of the FDTD simulation it converts to, which its ``validate_as_fdtd_sim`` rule builds.
+    """
+    # Other simulation families have different translations and build their own grid.
+    key = _key(type(model))
+    if key not in (
+        "tidy3d.components.simulation.model:Simulation",
+        "tidy3d.components.eme.simulation:EMESimulation",
+    ):
+        return
+    fdtd = schema if key.endswith(":Simulation") else schema._cached_properties.get("_as_fdtd_sim")
+    built = None if fdtd is None else fdtd.built_grid_and_snapping_lines()
+    if built is None or _changes_in_place(model) or model._strip_traced_fields():
+        return
+    grid, lines = built
+    if fdtd is schema:
+        model._cached_properties["_grid_and_snapping_lines"] = (from_schema(grid), list(lines))
+    else:
+        model._cached_properties["grid"] = from_schema(grid)
+
+
+@cache
+def _client_class(schema: type) -> type | None:
+    """The client class registered for ``schema`` in ``map.py``, or ``None``.
+
+    The first registration wins. Only entries whose schema path names ``schema`` are imported.
+    """
+    suffix = f":{schema.__name__}"
+    for key, scope in COMPONENT_SCOPES.items():
+        if scope is not None and scope.schema.endswith(suffix) and resolve(scope.schema) is schema:
+            return resolve(key)
+    return None
+
+
+def from_schema(model: BaseModel) -> BaseModel:
+    """The client model of a core model, as the client class registered for its schema class.
+
+    Raises ``TypeError`` for a core model no client class registers, so a core model never
+    reaches users.
+    """
+    client = _client_class(type(model))
+    if client is None:
+        raise TypeError(f"No client class is registered for core '{type(model).__name__}'.")
+    return client.model_validate(model.model_dump())
+
+
 def translated_schema(model: Tidy3dBaseModel) -> object | None:
     """The schema of ``model``, translated once per instance while the model cannot change."""
     cached = model._cached_properties.get(_TRANSLATED_SCHEMA)
@@ -326,11 +380,11 @@ def validate_on_construction(model: Tidy3dBaseModel) -> Tidy3dBaseModel:
 
     Other models are left alone, but a missing family registration fails here. Pydantic runs
     this hook again when a parent takes the instance as a field. An instance whose field
-    values are the ones it passed with is not checked again. A validated copy starts with an
-    empty cache. A ``model_copy(update=...)`` shares the cache but holds a new value, so it
-    is checked. A deep copy shares the stored values instead of copying them, so it is
-    checked when a parent takes it unless its fields are the same objects. An instance that
-    holds a list, dict or writable array anywhere below it, other than in ``attrs``, is
+    values are the ones it passed with is not checked again. A validated copy or a
+    ``model_copy`` with updates starts with an empty cache. An unchanged deep copy shares
+    the stored values instead of copying them, so it is checked when a parent takes it
+    unless its fields are the same objects. An instance that holds a list, dict or writable
+    array anywhere below it, other than in ``attrs``, is
     always checked, since that value can change in place. Data arrays are writable. Array
     fields such as ``ArrayFloat1D`` are read-only, so they do not count.
     """
@@ -354,7 +408,9 @@ def validate_on_construction(model: Tidy3dBaseModel) -> Tidy3dBaseModel:
         for facade in inherited:
             _present(model, resolve(facade)(cast("_KeepsCore", model)._core).diagnostics)
         if translated:
-            _present(model, validate(model))
+            schema = from_component(model)
+            _present(model, resolve(COMPONENT_SCOPES[_key(owner)].facade)(schema).diagnostics)
+            _remember_validated_grid(model, schema)
     if not _changes_in_place(model):
         model._cached_properties[_VALIDATED_ON_CONSTRUCTION] = _PassedValues(values)
     return model

@@ -9,12 +9,12 @@ from typing import TYPE_CHECKING, Any, ClassVar, get_args
 
 import autograd.numpy as np
 import numpy as npo
-from flexcompute.core._migration.em.material.medium.validation import validate_spec_support
-from flexcompute.core._migration.em.material.medium.validation_schema import (
+from flexcompute.core.validation import raise_first_error
+from flexcompute.em.material.medium.validation import validate_spec_support
+from flexcompute.em.material.medium.validation_schema import (
     NonlinearModelInput,
     SpecSupportInput,
 )
-from flexcompute.core.validation import raise_first_error
 from numpy.typing import NDArray
 from pydantic import Field, field_validator, model_validator
 
@@ -519,7 +519,7 @@ class AbstractMedium(ABC, Tidy3dBaseModel):
         """
 
         if self.is_pec:
-            # also 1 for lossy metal and Medium2D, but let's handle them in the subclass.
+            # LossyMetalMedium and Medium2D define their own numerical permittivity conventions.
             return (1.0 + 0j,) * 3
 
         return self.eps_diagonal(frequency)

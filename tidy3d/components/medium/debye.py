@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any, ClassVar
 
 import autograd.numpy as np
-from flexcompute.core._migration.em.material.medium.limits import DEBYE_TAU_MINIMUM
+from flexcompute.em.material.medium.limits import DEBYE_TAU_MINIMUM
 from pydantic import Field
 
 from tidy3d.components.autograd.path_utils import (
@@ -32,7 +32,7 @@ if TYPE_CHECKING:
 
 def _medium_numerics() -> Any:
     """Import shared medium kernels after Pydantic model rebuilds finish."""
-    from flexcompute.core._migration.em.numerical.raw import medium as medium_numerics
+    from flexcompute.em.numerical.raw import medium as medium_numerics
 
     return medium_numerics
 

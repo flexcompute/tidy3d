@@ -17,8 +17,9 @@ from tidy3d.components.types import (
     CoordinateOptional,
 )
 from tidy3d.components.types.base import discriminated_union
-from tidy3d.constants import C_0, MICROMETER
-from tidy3d.exceptions import SetupError
+from tidy3d.constants import MICROMETER
+from tidy3d.em.translate.grid import at_core, core_arguments, core_class_of, core_schema
+from tidy3d.log import log
 
 if TYPE_CHECKING:
     from tidy3d.components.source.utils import SourceType
@@ -156,36 +157,34 @@ class GridSpec(Tidy3dBaseModel):
         return np.any([isinstance(mesh, (CustomGrid, CustomGridBoundaries)) for mesh in grid_list])
 
     @staticmethod
+    @at_core
+    @core_arguments
     def wavelength_from_sources(sources: list[SourceType]) -> PositiveFloat:
         """Define a wavelength based on supplied sources. Called if auto mesh is used and
         ``self.wavelength is None``."""
-
-        # no sources
-        if len(sources) == 0:
-            raise SetupError(
-                "Automatic grid generation requires the input of 'wavelength' or sources."
-            )
-
-        # Use central frequency of sources, if any.
-        freqs = np.array([source.source_time._freq0 for source in sources])
-
-        # multiple sources of different central frequencies
-        if not np.all(np.isclose(freqs, freqs[0])):
-            raise SetupError(
-                "Sources of different central frequencies are supplied. "
-                "Please supply a 'wavelength' value for 'grid_spec'."
-            )
-
-        return C_0 / freqs[0]
+        return core_class_of(GridSpec).wavelength_from_sources(sources)
 
     @cached_property
     def layer_refinement_used(self) -> bool:
         """Whether layer_refiement_specs are applied."""
         return len(self.layer_refinement_specs) > 0
 
+    def _warn_traced_override_structures(self) -> None:
+        """Warn if override structures carry autograd tracers. Core gets static values only, so
+        this check stays on the client model, like the geometry tracer checks."""
+        if any(s._strip_traced_fields() for s in self.override_structures):
+            log.warning(
+                "The override structures were detected as having a dependence on the objective "
+                "function parameters. This is not supported by our automatic differentiation "
+                "framework. The derivative will be un-traced through the override structures. "
+                "To make this explicit and remove this warning, use 'y = autograd.tracer.getval(x)'"
+                " to remove any derivative information from values being passed to create "
+                "override structures. Alternatively, 'obj = obj.to_static()' will create a copy of "
+                "an instance without any autograd tracers."
+            )
+
 
 from .entities import (  # noqa: E402
-    _get_all_structures_affecting_grid,
     all_override_structures,
     all_snapping_points,
     external_override_structures,
@@ -195,20 +194,10 @@ from .entities import (  # noqa: E402
     snapping_points_used,
 )
 from .factories import auto, from_grid, quasiuniform, uniform  # noqa: E402
-from .generation import (  # noqa: E402
-    _generated_grid_size_error_message,
-    _generated_grid_size_violation,
-    _grid_spec_size_estimate_violation,
-    _make_grid_and_snapping_lines,
-    _make_grid_one_iteration,
-    _raise_generated_grid_size_error,
-    _validate_generated_grid_size,
-    get_wavelength,
-    make_grid,
-)
+from .generation import get_wavelength, make_grid  # noqa: E402
 from .localization import _localized_copy  # noqa: E402
-from .sizing import _dl_min, _estimated_min_dl_by_axis, _min_vacuum_dl_in_autogrid  # noqa: E402
 
+GridSpec._core_schema = core_schema
 GridSpec._localized_copy = _localized_copy
 GridSpec.snapping_points_used = property(snapping_points_used)
 GridSpec.override_structures_used = property(override_structures_used)
@@ -217,19 +206,8 @@ GridSpec.all_snapping_points = all_snapping_points
 GridSpec.external_override_structures = property(external_override_structures)
 GridSpec.internal_override_structures = internal_override_structures
 GridSpec.all_override_structures = all_override_structures
-GridSpec._get_all_structures_affecting_grid = _get_all_structures_affecting_grid
-GridSpec._min_vacuum_dl_in_autogrid = _min_vacuum_dl_in_autogrid
-GridSpec._dl_min = _dl_min
-GridSpec._estimated_min_dl_by_axis = _estimated_min_dl_by_axis
 GridSpec.get_wavelength = get_wavelength
 GridSpec.make_grid = make_grid
-GridSpec._generated_grid_size_error_message = staticmethod(_generated_grid_size_error_message)
-GridSpec._raise_generated_grid_size_error = _raise_generated_grid_size_error
-GridSpec._grid_spec_size_estimate_violation = _grid_spec_size_estimate_violation
-GridSpec._generated_grid_size_violation = _generated_grid_size_violation
-GridSpec._validate_generated_grid_size = _validate_generated_grid_size
-GridSpec._make_grid_and_snapping_lines = _make_grid_and_snapping_lines
-GridSpec._make_grid_one_iteration = _make_grid_one_iteration
 GridSpec.from_grid = classmethod(from_grid)
 GridSpec.auto = classmethod(auto)
 GridSpec.uniform = classmethod(uniform)

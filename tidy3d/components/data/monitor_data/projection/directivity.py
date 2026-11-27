@@ -4,7 +4,7 @@ from typing import TYPE_CHECKING
 
 import autograd.numpy as np
 import xarray as xr
-from flexcompute.core._migration.em.numerical.raw import (
+from flexcompute.em.numerical.raw import (
     source_normalization as source_normalization_numerics,
 )
 from pydantic import Field
@@ -217,7 +217,7 @@ class DirectivityData(FieldProjectionAngleData):
         ):
             return FreqDataArray(self.flux.values, {"f": self.f})
         # The monitor could be planar and directed downward
-        sign = 1.0 if self.monitor.normal_dir == "+" else -1.0
+        sign = 1.0 if self.monitor._normal_dir == "+" else -1.0
         return FreqDataArray(sign * self.flux.values, {"f": self.f})
 
     def partial_directivity(

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from flexcompute.geometry.plot.paths import polygon_patch, polygon_path
+
 from .axes_utils import (
     add_ax_if_none,
     add_plotter_if_none,
@@ -7,8 +9,8 @@ from .axes_utils import (
     make_ax,
     set_default_labels_and_title,
 )
-from .descartes import Polygon, polygon_patch, polygon_path, polygon_paths
 from .flex_style import restore_matplotlib_rcparams
+from .paths import polygon_paths
 from .plot_params import (
     AbstractPlotParams,
     PathPlotParams,
@@ -65,7 +67,6 @@ __all__ = [
     "AbstractPlotParams",
     "PathPlotParams",
     "PlotParams",
-    "Polygon",
     "VisualizationSpec",
     "add_ax_if_none",
     "add_plotter_if_none",

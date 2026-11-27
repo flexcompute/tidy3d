@@ -3,24 +3,39 @@
 Output Data
 -------------
 
+The results of a charge simulation are a :class:`HeatChargeSimulationData`. It holds one
+monitor data object per monitor, accessed by the monitor name, and the terminal quantities
+in ``device_characteristics`` (:class:`DeviceCharacteristics`), which need no monitor.
+
 .. important::
-   **2D vs 3D simulations and units.**
-   Charge simulations can be 2D (one ``size`` component is 0) or 3D.
-   In 2D mode, the solver treats the geometry as a cross-section with
-   infinite extrusion depth. Extensive output quantities (current,
-   capacitance, resistance) are therefore reported **per unit length**
-   (:math:`\mu\text{m}`). For example:
+   A charge simulation is 2D when one component of its ``size`` is 0. It then models a
+   cross-section of a device that extends infinitely along that axis. Its terminal
+   quantities are then reported per micrometer of device depth:
 
-   - Current: :math:`\text{A}` (3D) :math:`\rightarrow` :math:`\text{A}/\mu\text{m}` (2D)
-   - Capacitance: :math:`\text{fF}` (3D) :math:`\rightarrow` :math:`\text{fF}/\mu\text{m}` (2D)
-   - Resistance: :math:`\Omega` (3D) :math:`\rightarrow` :math:`\Omega \cdot \mu\text{m}` (2D)
+   .. list-table::
+      :header-rows: 1
+      :widths: 40 30 30
 
-   Intensive quantities (potential, carrier concentration, electric
-   field, energy bands) keep the same units regardless of
-   dimensionality.
+      * - Quantity
+        - 3D
+        - 2D
+      * - Current
+        - :math:`\text{A}`
+        - :math:`\text{A}/\mu\text{m}`
+      * - Capacitance
+        - :math:`\text{fF}`
+        - :math:`\text{fF}/\mu\text{m}`
+      * - Admittance
+        - :math:`\text{S}`
+        - :math:`\text{S}/\mu\text{m}`
+      * - Resistance
+        - :math:`\Omega`
+        - :math:`\Omega \cdot \mu\text{m}`
 
-   To convert a 2D result to a total device quantity, multiply by
-   the physical device depth in micrometers.
+   Multiply a 2D current, capacitance or admittance by the device depth in micrometers to
+   obtain the value of the device, and divide a 2D resistance by it. Field quantities, such
+   as the potential, the carrier concentrations, the electric field, the current density,
+   the energy bands and the self-heating rate, have the same units in 2D and 3D.
 
 
 Simulation Data
@@ -54,6 +69,12 @@ Monitor Data
 Device Data
 ^^^^^^^^^^^^
 
+``DeviceCharacteristics`` holds the current-voltage, capacitance and resistance data of the
+DC sweep and, for a small-signal analysis, the small-signal current, admittance and
+capacitance at each bias point and frequency. The legacy solver
+(``use_accelerated_solver=False``) does not return ``ac_admittance_voltage``,
+``ac_capacitance_voltage``, ``ac_photocurrent_voltage`` or ``dc_convergence``.
+
 .. autosummary::
    :toctree: ../_autosummary/
    :template: module.rst
@@ -62,6 +83,10 @@ Device Data
 
 Convergence Data
 ^^^^^^^^^^^^^^^^^
+
+``device_characteristics.dc_convergence`` records, for each bias point of the DC sweep,
+whether the accelerated solver converged and how the residual and the CFL number evolved.
+See :ref:`charge-accelerated-solver` for how to read it.
 
 .. autosummary::
    :toctree: ../_autosummary/

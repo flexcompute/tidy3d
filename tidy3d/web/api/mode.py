@@ -17,6 +17,7 @@ from tidy3d.components.data.monitor_data import ModeSolverData
 from tidy3d.components.eme.simulation import EMESimulation
 from tidy3d.components.medium import AbstractCustomMedium
 from tidy3d.components.medium.protected import assert_no_protected_media
+from tidy3d.components.mode.mode_solver import warn_mode_solver_deprecated
 from tidy3d.components.simulation import Simulation
 from tidy3d.config import config
 from tidy3d.exceptions import (
@@ -78,6 +79,7 @@ def _create_and_upload_mode_solver_task(
     reduce_simulation: Literal["auto", True, False] = "auto",
 ) -> ModeSolverTask:
     """Create and upload a legacy remote mode task without starting it."""
+    warn_mode_solver_deprecated()
     if reduce_simulation == "auto":
         sim_mediums = mode_solver.simulation.scene.mediums
         contains_custom = any(isinstance(med, AbstractCustomMedium) for med in sim_mediums)
@@ -780,11 +782,8 @@ class ModeSolverTask(ResourceLifecycle, Submittable, extra="allow"):
             update={"monitor": self.mode_solver.to_mode_solver_monitor(name=MODE_MONITOR_NAME)}
         )
 
-        self.mode_solver._cached_properties["data_raw"] = data
-
-        # Perform symmetry expansion
-        self.mode_solver._cached_properties.pop("data", None)
-        return self.mode_solver.data
+        self.mode_solver._patch_data(data)
+        return self.mode_solver._data
 
     def get_log(
         self,

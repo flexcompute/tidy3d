@@ -4,45 +4,41 @@ from __future__ import annotations
 
 from dataclasses import replace
 from itertools import chain
-from math import isclose
 from typing import TYPE_CHECKING, Any, ClassVar, NamedTuple
 
-import autograd.numpy as anp
 import numpy as np
 import shapely
+from flexcompute.geometry.mesh import (
+    icosphere_subdivisions,
+    icosphere_triangles,
+)
+from flexcompute.geometry.primitives import N_SHAPELY_QUAD_SEGS_VISUALIZATION, unit_circle
 from pydantic import Field
 
 from tidy3d._optional_imports import verify_packages_import
 from tidy3d.components.autograd import TracedSize1D, get_static
 from tidy3d.components.autograd.path_utils import indexed_traced_paths, traced_paths
 from tidy3d.components.autograd.types import PathType
-from tidy3d.components.base import cached_property, keyed_cache
+from tidy3d.components.base import cached_property
 from tidy3d.components.geometry import base
 from tidy3d.components.geometry.base.core import _TRANSLATION_PATH
 from tidy3d.components.geometry.mesh import TriangleMesh
 from tidy3d.components.geometry.polyslab import PolySlab
-from tidy3d.constants import LARGE_NUMBER, MICROMETER, fp_eps
+from tidy3d.constants import MICROMETER, fp_eps
 from tidy3d.exceptions import AdjointError, ValidationError
 from tidy3d.log import log
 
 if TYPE_CHECKING:
     from numpy.typing import NDArray
-    from shapely.geometry.base import BaseGeometry
 
     from tidy3d.components.autograd import AutogradFieldMap
     from tidy3d.components.autograd.derivative_terms import ShapeDerivativeContext
     from tidy3d.components.autograd.types import GeometryAdjointSettings
-    from tidy3d.components.types import Axis, Bound, Coordinate, MatrixReal4x4, Shapely
+    from tidy3d.components.types import Axis, Bound
     from tidy3d.em.translate.sample_sets import SamplingContext, SurfaceSampleSet
-
-# for sampling conical frustum in visualization
-_N_SAMPLE_CURVE_SHAPELY = 40
 
 # canonical adjoint sample-set key for the sphere surface vertex samples
 _SPHERE_SURFACE_KEY = ("surface_vertices",)
-
-# for shapely circular shapes discretization in visualization
-_N_SHAPELY_QUAD_SEGS_VISUALIZATION = 200
 
 # Default number of points to discretize polyslab in `Cylinder.to_polyslab()`
 _N_PTS_CYLINDER_POLYSLAB = 51
@@ -53,59 +49,6 @@ _DEFAULT_EDGE_FRACTION = 0.25
 def _zero_vjps(paths: list[PathType]) -> AutogradFieldMap:
     """Return scalar parameter zeros and a three-component rigid-translation zero."""
     return {path: (0.0, 0.0, 0.0) if path == _TRANSLATION_PATH else 0.0 for path in paths}
-
-
-def _base_icosahedron() -> tuple[np.ndarray, np.ndarray]:
-    """Return vertices and faces of a unit icosahedron."""
-
-    phi = (1.0 + np.sqrt(5.0)) / 2.0
-    vertices = np.array(
-        [
-            (-1, phi, 0),
-            (1, phi, 0),
-            (-1, -phi, 0),
-            (1, -phi, 0),
-            (0, -1, phi),
-            (0, 1, phi),
-            (0, -1, -phi),
-            (0, 1, -phi),
-            (phi, 0, -1),
-            (phi, 0, 1),
-            (-phi, 0, -1),
-            (-phi, 0, 1),
-        ],
-        dtype=float,
-    )
-    vertices /= np.linalg.norm(vertices, axis=1)[:, None]
-    faces = np.array(
-        [
-            (0, 11, 5),
-            (0, 5, 1),
-            (0, 1, 7),
-            (0, 7, 10),
-            (0, 10, 11),
-            (1, 5, 9),
-            (5, 11, 4),
-            (11, 10, 2),
-            (10, 7, 6),
-            (7, 1, 8),
-            (3, 9, 4),
-            (3, 4, 2),
-            (3, 2, 6),
-            (3, 6, 8),
-            (3, 8, 9),
-            (4, 9, 5),
-            (2, 4, 11),
-            (6, 2, 10),
-            (8, 6, 7),
-            (9, 8, 1),
-        ],
-        dtype=int,
-    )
-    return vertices, faces
-
-
-_ICOSAHEDRON_VERTS, _ICOSAHEDRON_FACES = _base_icosahedron()
 
 
 class _CollapsedAxisCylinder(NamedTuple):
@@ -180,174 +123,6 @@ class Sphere(base.Centered, base.Circular):
         )
         return TriangleMesh.from_triangles(triangles)
 
-    def inside(
-        self, x: np.ndarray[float], y: np.ndarray[float], z: np.ndarray[float]
-    ) -> np.ndarray[bool]:
-        """For input arrays ``x``, ``y``, ``z`` of arbitrary but identical shape, return an array
-        with the same shape which is ``True`` for every point in zip(x, y, z) that is inside the
-        volume of the :class:`~tidy3d.Geometry`, and ``False`` otherwise.
-
-        Parameters
-        ----------
-        x : np.ndarray[float]
-            Array of point positions in x direction.
-        y : np.ndarray[float]
-            Array of point positions in y direction.
-        z : np.ndarray[float]
-            Array of point positions in z direction.
-
-        Returns
-        -------
-        np.ndarray[bool]
-            ``True`` for every point that is inside the geometry.
-        """
-        self._ensure_equal_shape(x, y, z)
-        x0, y0, z0 = self.center
-        dist_x = np.abs(x - x0)
-        dist_y = np.abs(y - y0)
-        dist_z = np.abs(z - z0)
-        return (dist_x**2 + dist_y**2 + dist_z**2) <= (self.radius**2)
-
-    def intersections_tilted_plane(
-        self,
-        normal: Coordinate,
-        origin: Coordinate,
-        to_2D: MatrixReal4x4,
-        cleanup: bool = True,
-        quad_segs: int | None = None,
-        section_tolerance_2d: bool = False,
-    ) -> list[Shapely]:
-        """Return a list of shapely geometries at the plane specified by normal and origin.
-
-        Parameters
-        ----------
-        normal : Coordinate
-            Vector defining the normal direction to the plane.
-        origin : Coordinate
-            Vector defining the plane origin.
-        to_2D : MatrixReal4x4
-            Transformation matrix to apply to resulting shapes.
-        cleanup : bool = True
-            If True, removes extremely small features from each polygon's boundary.
-        quad_segs : Optional[int] = None
-            Number of segments used to discretize circular shapes. If ``None``, uses
-            ``_N_SHAPELY_QUAD_SEGS_VISUALIZATION`` for high-quality visualization.
-        section_tolerance_2d : bool = False
-            See :meth:`tidy3d.components.geometry.base.Geometry.intersections_tilted_plane`.
-
-        Returns
-        -------
-        list[shapely.geometry.base.BaseGeometry]
-            List of 2D shapes that intersect plane.
-            For more details refer to
-            `Shapely's Documentation <https://shapely.readthedocs.io/en/stable/project.html>`_.
-        """
-        if quad_segs is None:
-            quad_segs = _N_SHAPELY_QUAD_SEGS_VISUALIZATION
-
-        normal = np.array(normal)
-        unit_normal = normal / (np.sum(normal**2) ** 0.5)
-        projection = np.dot(np.array(origin) - np.array(self.center), unit_normal)
-        if abs(projection) >= self.radius:
-            return []
-
-        radius = (self.radius**2 - projection**2) ** 0.5
-        center = np.array(self.center) + projection * unit_normal
-
-        v = np.zeros(3)
-        v[np.argmin(np.abs(unit_normal))] = 1
-        u = np.cross(unit_normal, v)
-        u /= np.sum(u**2) ** 0.5
-        v = np.cross(unit_normal, u)
-
-        angles = np.linspace(0, 2 * np.pi, quad_segs * 4 + 1)[:-1]
-        circ = center + np.outer(np.cos(angles), radius * u) + np.outer(np.sin(angles), radius * v)
-        vertices = np.dot(np.hstack((circ, np.ones((angles.size, 1)))), to_2D.T)
-        return [shapely.Polygon(vertices[:, :2])]
-
-    def intersections_plane(
-        self,
-        x: float | None = None,
-        y: float | None = None,
-        z: float | None = None,
-        cleanup: bool = True,
-        quad_segs: int | None = None,
-        section_tolerance_2d: bool = False,
-    ) -> list[BaseGeometry]:
-        """Returns shapely geometry at plane specified by one non None value of x,y,z.
-
-        Parameters
-        ----------
-        x : float = None
-            Position of plane in x direction, only one of x,y,z can be specified to define plane.
-        y : float = None
-            Position of plane in x direction, only one of x,y,z can be specified to define plane.
-        z : float = None
-            Position of plane in x direction, only one of x,y,z can be specified to define plane.
-        cleanup : bool = True
-            If True, removes extremely small features from each polygon's boundary.
-        quad_segs : Optional[int] = None
-            Number of segments used to discretize circular shapes. If ``None``, uses
-            ``_N_SHAPELY_QUAD_SEGS_VISUALIZATION`` for high-quality visualization.
-        section_tolerance_2d : bool = False
-            See :meth:`tidy3d.components.geometry.base.Geometry.intersections_plane`.
-
-        Returns
-        -------
-        list[shapely.geometry.base.BaseGeometry]
-            List of 2D shapes that intersect plane.
-            For more details refer to
-            `Shapely's Documentation <https://shapely.readthedocs.io/en/stable/project.html>``.
-        """
-        if quad_segs is None:
-            quad_segs = _N_SHAPELY_QUAD_SEGS_VISUALIZATION
-
-        axis, position = self.parse_xyz_kwargs(x=x, y=y, z=z)
-        if not self.intersects_axis_position(axis, position):
-            return []
-        z0, (x0, y0) = self.pop_axis(self.center, axis=axis)
-        intersect_dist = self._intersect_dist(position, z0)
-        if not intersect_dist:
-            return []
-        return [shapely.Point(x0, y0).buffer(0.5 * intersect_dist, quad_segs=quad_segs)]
-
-    @cached_property
-    def bounds(self) -> Bound:
-        """Returns bounding box min and max coordinates.
-
-        Returns
-        -------
-        Tuple[float, float, float], Tuple[float, float, float]
-            Min and max bounds packaged as ``(minx, miny, minz), (maxx, maxy, maxz)``.
-        """
-        coord_min = tuple(c - self.radius for c in self.center)
-        coord_max = tuple(c + self.radius for c in self.center)
-        return (coord_min, coord_max)
-
-    def _volume(self, bounds: Bound) -> float:
-        """Returns object's volume within given bounds."""
-
-        volume = 4.0 / 3.0 * np.pi * self.radius**3
-
-        # a very loose upper bound on how much of sphere is in bounds
-        for axis in range(3):
-            if self.center[axis] <= bounds[0][axis] or self.center[axis] >= bounds[1][axis]:
-                volume *= 0.5
-
-        return volume
-
-    def _surface_area(self, bounds: Bound) -> float:
-        """Returns object's surface area within given bounds."""
-
-        area = 4.0 * np.pi * self.radius**2
-
-        # a very loose upper bound on how much of sphere is in bounds
-        for axis in range(3):
-            if self.center[axis] <= bounds[0][axis] or self.center[axis] >= bounds[1][axis]:
-                area *= 0.5
-
-        return area
-
     @classmethod
     def unit_sphere_triangles(
         cls,
@@ -360,7 +135,6 @@ class Sphere(base.Centered, base.Circular):
         unit_tris = UNIT_SPHERE._unit_sphere_triangles(
             target_edge_length=target_edge_length,
             subdivisions=subdivisions,
-            copy_result=True,
         )
         return unit_tris
 
@@ -675,7 +449,6 @@ class Sphere(base.Centered, base.Circular):
         unit_tris = self._unit_sphere_triangles(
             target_edge_length=max_edge_length_unit,
             subdivisions=subdivisions,
-            copy_result=False,
         )
 
         radius = float(get_static(self.radius))
@@ -687,34 +460,26 @@ class Sphere(base.Centered, base.Circular):
         *,
         target_edge_length: float | None = None,
         subdivisions: int | None = None,
-        copy_result: bool = True,
     ) -> np.ndarray:
-        """Return cached unit-sphere triangles with optional copying. Pass either target_edge_length or subdivisions."""
+        """Return cached unit-sphere triangles. Pass either target_edge_length or subdivisions."""
         if target_edge_length is not None and subdivisions is not None:
             raise ValueError("Specify either target_edge_length OR subdivisions, not both.")
-
         if subdivisions is None:
             subdivisions = self._subdivisions_for_edge(target_edge_length)
-
-        triangles, _ = self._icosphere_data(subdivisions)
-        return np.array(triangles, copy=copy_result)
+        return icosphere_triangles(subdivisions)
 
     def _subdivisions_for_edge(self, target_edge_length: float | None) -> int:
-        if target_edge_length is None or target_edge_length <= 0.0:
-            return 0
-
-        for subdiv in range(_MAX_ICOSPHERE_SUBDIVISIONS + 1):
-            _, max_edge = self._icosphere_data(subdiv)
-            if max_edge <= target_edge_length:
-                return subdiv
-
-        log.warning(
-            f"Requested sphere mesh edge length {target_edge_length:.3e} μm requires more than "
-            f"{_MAX_ICOSPHERE_SUBDIVISIONS} subdivisions. "
-            "Clipping to the finest available mesh.",
-            log_once=True,
+        subdivisions, clipped = icosphere_subdivisions(
+            target_edge_length, maximum=_MAX_ICOSPHERE_SUBDIVISIONS
         )
-        return _MAX_ICOSPHERE_SUBDIVISIONS
+        if clipped:
+            log.warning(
+                f"Requested sphere mesh edge length {target_edge_length:.3e} μm requires more than "
+                f"{_MAX_ICOSPHERE_SUBDIVISIONS} subdivisions. "
+                "Clipping to the finest available mesh.",
+                log_once=True,
+            )
+        return subdivisions
 
     @staticmethod
     def _tangent_basis_from_normals(normals: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -741,37 +506,6 @@ class Sphere(base.Centered, base.Circular):
         basis2 = basis2 / np.maximum(b2_norm, tol)[:, None]
 
         return basis1, basis2
-
-    @keyed_cache()
-    def _icosphere_data(self, subdivisions: int) -> tuple[np.ndarray, float]:
-        vertices = np.asarray(_ICOSAHEDRON_VERTS, dtype=float)
-        faces = np.asarray(_ICOSAHEDRON_FACES, dtype=int)
-        if subdivisions > 0:
-            vertices = vertices.copy()
-            faces = faces.copy()
-            for _ in range(subdivisions):
-                vertices, faces = TriangleMesh.subdivide_faces(vertices, faces)
-
-        norms = np.linalg.norm(vertices, axis=1, keepdims=True)
-        norms = np.where(norms == 0.0, 1.0, norms)
-        vertices = vertices / norms
-
-        triangles = vertices[faces]
-        max_edge = self._max_edge_length(triangles)
-        return triangles, max_edge
-
-    @staticmethod
-    def _max_edge_length(triangles: np.ndarray) -> float:
-        v = triangles
-        edges = np.stack(
-            [
-                v[:, 1] - v[:, 0],
-                v[:, 2] - v[:, 1],
-                v[:, 0] - v[:, 2],
-            ],
-            axis=1,
-        )
-        return float(np.linalg.norm(edges, axis=2).max())
 
 
 UNIT_SPHERE = Sphere(center=(0.0, 0.0, 0.0), radius=1.0)
@@ -833,26 +567,10 @@ class Cylinder(base.Centered, base.Circular, base.Planar):
             Extruded polygon representing a discretized version of the cylinder.
         """
 
-        center_axis = self.center_axis
-        length_axis = self.length_axis
-        slab_bounds = (center_axis - length_axis / 2.0, center_axis + length_axis / 2.0)
-
-        if num_pts_circumference < 3:
-            raise ValueError("'PolySlab' from 'Cylinder' must have 3 or more radius points.")
-
-        _, (x0, y0) = self.pop_axis(self.center, axis=self.axis)
-
-        xs_, ys_ = self._points_unit_circle(num_pts_circumference=num_pts_circumference)
-
-        xs = x0 + self.radius * xs_
-        ys = y0 + self.radius * ys_
-
-        vertices = anp.stack((xs, ys), axis=-1)
-
         return PolySlab(
-            vertices=vertices,
+            vertices=self._core.circle_vertices(num_pts_circumference),
             axis=self.axis,
-            slab_bounds=slab_bounds,
+            slab_bounds=self._core.slab_bounds,
             sidewall_angle=self.sidewall_angle,
             reference_plane=self.reference_plane,
             **kwargs,
@@ -862,10 +580,7 @@ class Cylinder(base.Centered, base.Circular, base.Planar):
         self, num_pts_circumference: int = _N_PTS_CYLINDER_POLYSLAB
     ) -> np.ndarray:
         """Set of x and y points for the unit circle when discretizing cylinder as a polyslab."""
-        angles = np.linspace(0, 2 * np.pi, num_pts_circumference, endpoint=False)
-        xs = np.cos(angles)
-        ys = np.sin(angles)
-        return np.stack((xs, ys), axis=0)
+        return unit_circle(num_pts_circumference)
 
     def _num_pts_circumference(self, material_wavelength: float, points_per_wavelength: int) -> int:
         """Circumference discretization count for the equivalent polyslab."""
@@ -1040,145 +755,6 @@ class Cylinder(base.Centered, base.Circular, base.Planar):
         new_length = bounds[1] - bounds[0]
         return self.updated_copy(center=tuple(new_center), length=new_length)
 
-    @verify_packages_import(["trimesh"])
-    def _do_intersections_tilted_plane(
-        self,
-        normal: Coordinate,
-        origin: Coordinate,
-        to_2D: MatrixReal4x4,
-        quad_segs: int | None = None,
-    ) -> list[Shapely]:
-        """Return a list of shapely geometries at the plane specified by normal and origin.
-
-        Parameters
-        ----------
-        normal : Coordinate
-            Vector defining the normal direction to the plane.
-        origin : Coordinate
-            Vector defining the plane origin.
-        to_2D : MatrixReal4x4
-            Transformation matrix to apply to resulting shapes.
-        quad_segs : Optional[int] = None
-            Number of segments used to discretize circular shapes. If ``None``, uses
-            ``_N_SHAPELY_QUAD_SEGS_VISUALIZATION`` for high-quality visualization.
-
-        Returns
-        -------
-        list[shapely.geometry.base.BaseGeometry]
-            List of 2D shapes that intersect plane.
-            For more details refer to
-            `Shapely's Documentation <https://shapely.readthedocs.io/en/stable/project.html>`_.
-        """
-        import trimesh
-
-        if quad_segs is None:
-            quad_segs = _N_SHAPELY_QUAD_SEGS_VISUALIZATION
-
-        z0, (x0, y0) = self.pop_axis(self.center, self.axis)
-        half_length = self.finite_length_axis / 2
-
-        z_top = z0 + half_length
-        z_bot = z0 - half_length
-
-        if np.isclose(self.sidewall_angle, 0):
-            r_top = self.radius
-            r_bot = self.radius
-        else:
-            r_top = self.radius_top
-            r_bot = self.radius_bottom
-            if r_top < 0 or np.isclose(r_top, 0):
-                r_top = 0
-                z_top = z0 + self._radius_z(z0) / self._tanq
-            elif r_bot < 0 or np.isclose(r_bot, 0):
-                r_bot = 0
-                z_bot = z0 + self._radius_z(z0) / self._tanq
-
-        angles = np.linspace(0, 2 * np.pi, quad_segs * 4 + 1)
-
-        if r_bot > 0:
-            x_bot = x0 + r_bot * np.cos(angles)
-            y_bot = y0 + r_bot * np.sin(angles)
-            x_bot[-1] = x0
-            y_bot[-1] = y0
-        else:
-            x_bot = np.array([x0])
-            y_bot = np.array([y0])
-
-        if r_top > 0:
-            x_top = x0 + r_top * np.cos(angles)
-            y_top = y0 + r_top * np.sin(angles)
-            x_top[-1] = x0
-            y_top[-1] = y0
-        else:
-            x_top = np.array([x0])
-            y_top = np.array([y0])
-
-        x = np.hstack((x_bot, x_top))
-        y = np.hstack((y_bot, y_top))
-        z = np.hstack((np.full_like(x_bot, z_bot), np.full_like(x_top, z_top)))
-        vertices = np.vstack(self.unpop_axis(z, (x, y), self.axis)).T
-
-        if x_bot.shape[0] == 1:
-            m = 1
-            n = x_top.shape[0] - 1
-            faces_top = [(m + n, m + i, m + (i + 1) % n) for i in range(n)]
-            faces_side = [(m + (i + 1) % n, m + i, 0) for i in range(n)]
-            faces = faces_top + faces_side
-        elif x_top.shape[0] == 1:
-            m = x_bot.shape[0]
-            n = m - 1
-            faces_bot = [(n, (i + 1) % n, i) for i in range(n)]
-            faces_side = [(i, (i + 1) % n, m) for i in range(n)]
-            faces = faces_bot + faces_side
-        else:
-            m = x_bot.shape[0]
-            n = m - 1
-            faces_bot = [(n, (i + 1) % n, i) for i in range(n)]
-            faces_top = [(m + n, m + i, m + (i + 1) % n) for i in range(n)]
-            faces_side_bot = [(i, (i + 1) % n, m + (i + 1) % n) for i in range(n)]
-            faces_side_top = [(m + (i + 1) % n, m + i, i) for i in range(n)]
-            faces = faces_bot + faces_top + faces_side_bot + faces_side_top
-
-        mesh = trimesh.Trimesh(vertices, faces)
-
-        section = mesh.section(plane_origin=origin, plane_normal=normal)
-        if section is None:
-            return []
-        path, _ = section.to_2D(to_2D=to_2D)
-        return path.polygons_full
-
-    def _intersections_normal(self, z: float, quad_segs: int | None = None) -> list[BaseGeometry]:
-        """Find shapely geometries intersecting cylindrical geometry with axis normal to slab.
-
-        Parameters
-        ----------
-        z : float
-            Position along the axis normal to slab
-        quad_segs : Optional[int] = None
-            Number of segments used to discretize circular shapes. If ``None``, uses
-            ``_N_SHAPELY_QUAD_SEGS_VISUALIZATION`` for high-quality visualization.
-
-        Returns
-        -------
-        list[shapely.geometry.base.BaseGeometry]
-            List of 2D shapes that intersect plane.
-            For more details refer to
-            `Shapely's Documentation <https://shapely.readthedocs.io/en/stable/project.html>`_.
-        """
-        if quad_segs is None:
-            quad_segs = _N_SHAPELY_QUAD_SEGS_VISUALIZATION
-
-        static_self = self.to_static()
-
-        # radius at z
-        radius_offset = static_self._radius_z(z)
-
-        if radius_offset <= 0:
-            return []
-
-        _, (x0, y0) = self.pop_axis(static_self.center, axis=self.axis)
-        return [shapely.Point(x0, y0).buffer(radius_offset, quad_segs=quad_segs)]
-
     @staticmethod
     def _bulk_intersections_plane(
         cylinders: list[Cylinder], axis: Axis, position: float
@@ -1210,279 +786,28 @@ class Cylinder(base.Centered, base.Circular, base.Planar):
         h, v = (i for i in range(3) if i != axis)
         points = shapely.points(center[index, h], center[index, v])
         sections = shapely.buffer(
-            points, radius[index], quad_segs=_N_SHAPELY_QUAD_SEGS_VISUALIZATION
+            points, radius[index], quad_segs=N_SHAPELY_QUAD_SEGS_VISUALIZATION
         )
         return index, sections, np.flatnonzero(scalar)
-
-    def _intersections_side(self, position: float, axis: int) -> list[BaseGeometry]:
-        """Find shapely geometries intersecting cylindrical geometry with axis orthogonal to length.
-        When ``sidewall_angle`` is nonzero, so that it's in fact a conical frustum or cone, the
-        cross section can contain hyperbolic curves. This is currently approximated by a polygon
-        of many vertices.
-
-        Parameters
-        ----------
-        position : float
-            Position along axis direction.
-        axis : int
-            Integer index into 'xyz' (0, 1, 2).
-
-        Returns
-        -------
-        list[shapely.geometry.base.BaseGeometry]
-            List of 2D shapes that intersect plane.
-            For more details refer to
-            `Shapely's Documentation <https://shapely.readthedocs.io/en/stable/project.html>`_.
-        """
-        # position in the local coordinate of the cylinder
-        position_local = position - self.center[axis]
-
-        # no intersection
-        if abs(position_local) >= self.radius_max:
-            return []
-
-        # half of intersection length at the top and bottom
-        intersect_half_length_max = np.sqrt(self.radius_max**2 - position_local**2)
-        intersect_half_length_min = -LARGE_NUMBER
-        if abs(position_local) < self.radius_min:
-            intersect_half_length_min = np.sqrt(self.radius_min**2 - position_local**2)
-
-        # the vertices on the max side of top/bottom
-        # The two vertices are present in all scenarios.
-        vertices_max = [
-            self._local_to_global_side_cross_section([-intersect_half_length_max, 0], axis),
-            self._local_to_global_side_cross_section([intersect_half_length_max, 0], axis),
-        ]
-
-        # Extending to a cone, the maximal height of the cone
-        h_cone = (
-            LARGE_NUMBER if isclose(self.sidewall_angle, 0) else self.radius_max / abs(self._tanq)
-        )
-        # The maximal height of the cross section
-        height_max = min(
-            (1 - abs(position_local) / self.radius_max) * h_cone, self.finite_length_axis
-        )
-
-        # more vertices to add for conical frustum shape
-        vertices_frustum_right = []
-        vertices_frustum_left = []
-        if not (isclose(position, self.center[axis]) or isclose(self.sidewall_angle, 0)):
-            # The y-coordinate for the additional vertices
-            y_list = height_max * np.linspace(0, 1, _N_SAMPLE_CURVE_SHAPELY)
-            # `abs()` to make sure np.sqrt(0-fp_eps) goes through
-            x_list = np.sqrt(
-                np.abs(self.radius_max**2 * (1 - y_list / h_cone) ** 2 - position_local**2)
-            )
-            for i in range(_N_SAMPLE_CURVE_SHAPELY):
-                vertices_frustum_right.append(
-                    self._local_to_global_side_cross_section([x_list[i], y_list[i]], axis)
-                )
-                vertices_frustum_left.append(
-                    self._local_to_global_side_cross_section(
-                        [
-                            -x_list[_N_SAMPLE_CURVE_SHAPELY - i - 1],
-                            y_list[_N_SAMPLE_CURVE_SHAPELY - i - 1],
-                        ],
-                        axis,
-                    )
-                )
-
-        # the vertices on the min side of top/bottom
-        vertices_min = []
-
-        ## termination at the top/bottom
-        if intersect_half_length_min > 0:
-            vertices_min.append(
-                self._local_to_global_side_cross_section(
-                    [intersect_half_length_min, self.finite_length_axis], axis
-                )
-            )
-            vertices_min.append(
-                self._local_to_global_side_cross_section(
-                    [-intersect_half_length_min, self.finite_length_axis], axis
-                )
-            )
-        ## early termination
-        else:
-            vertices_min.append(self._local_to_global_side_cross_section([0, height_max], axis))
-
-        return [
-            shapely.Polygon(
-                vertices_max + vertices_frustum_right + vertices_min + vertices_frustum_left
-            )
-        ]
-
-    def inside(
-        self, x: np.ndarray[float], y: np.ndarray[float], z: np.ndarray[float]
-    ) -> np.ndarray[bool]:
-        """For input arrays ``x``, ``y``, ``z`` of arbitrary but identical shape, return an array
-        with the same shape which is ``True`` for every point in zip(x, y, z) that is inside the
-        volume of the :class:`~tidy3d.Geometry`, and ``False`` otherwise.
-
-        Parameters
-        ----------
-        x : np.ndarray[float]
-            Array of point positions in x direction.
-        y : np.ndarray[float]
-            Array of point positions in y direction.
-        z : np.ndarray[float]
-            Array of point positions in z direction.
-
-        Returns
-        -------
-        np.ndarray[bool]
-            ``True`` for every point that is inside the geometry.
-        """
-        # radius at z
-        self._ensure_equal_shape(x, y, z)
-        z0, (x0, y0) = self.pop_axis(self.center, axis=self.axis)
-        z, (x, y) = self.pop_axis((x, y, z), axis=self.axis)
-        radius_offset = self._radius_z(z)
-        positive_radius = radius_offset > 0
-
-        dist_x = np.abs(x - x0)
-        dist_y = np.abs(y - y0)
-        dist_z = np.abs(z - z0)
-        inside_radius = (dist_x**2 + dist_y**2) <= (radius_offset**2)
-        inside_height = dist_z <= (self.finite_length_axis / 2)
-        return positive_radius * inside_radius * inside_height
-
-    @cached_property
-    def bounds(self) -> Bound:
-        """Returns bounding box min and max coordinates.
-
-        Returns
-        -------
-        Tuple[float, float, float], Tuple[float, float, float]
-            Min and max bounds packaged as ``(minx, miny, minz), (maxx, maxy, maxz)``.
-        """
-        coord_min = [c - self.radius_max for c in self.center]
-        coord_max = [c + self.radius_max for c in self.center]
-        coord_min[self.axis] = self.center[self.axis] - self.length_axis / 2.0
-        coord_max[self.axis] = self.center[self.axis] + self.length_axis / 2.0
-        return (tuple(coord_min), tuple(coord_max))
-
-    def _volume(self, bounds: Bound) -> float:
-        """Returns object's volume within given bounds."""
-
-        coord_min = max(self.bounds[0][self.axis], bounds[0][self.axis])
-        coord_max = min(self.bounds[1][self.axis], bounds[1][self.axis])
-
-        length = coord_max - coord_min
-
-        volume = np.pi * self.radius_max**2 * length
-
-        # a very loose upper bound on how much of the cylinder is in bounds
-        for axis in range(3):
-            if axis != self.axis:
-                if self.center[axis] <= bounds[0][axis] or self.center[axis] >= bounds[1][axis]:
-                    volume *= 0.5
-
-        return volume
-
-    def _surface_area(self, bounds: Bound) -> float:
-        """Returns object's surface area within given bounds."""
-
-        area = 0
-
-        coord_min = self.bounds[0][self.axis]
-        coord_max = self.bounds[1][self.axis]
-
-        if coord_min < bounds[0][self.axis]:
-            coord_min = bounds[0][self.axis]
-        else:
-            area += np.pi * self.radius_max**2
-
-        if coord_max > bounds[1][self.axis]:
-            coord_max = bounds[1][self.axis]
-        else:
-            area += np.pi * self.radius_max**2
-
-        length = coord_max - coord_min
-
-        area += 2.0 * np.pi * self.radius_max * length
-
-        # a very loose upper bound on how much of the cylinder is in bounds
-        for axis in range(3):
-            if axis != self.axis:
-                if self.center[axis] <= bounds[0][axis] or self.center[axis] >= bounds[1][axis]:
-                    area *= 0.5
-
-        return area
 
     @cached_property
     def radius_bottom(self) -> float:
         """radius of bottom"""
-        return self._radius_z(self.center_axis - self.finite_length_axis / 2)
+        return self._core.radius_at(self.center_axis - self.finite_length_axis / 2)
 
     @cached_property
     def radius_top(self) -> float:
         """radius of bottom"""
-        return self._radius_z(self.center_axis + self.finite_length_axis / 2)
+        return self._core.radius_at(self.center_axis + self.finite_length_axis / 2)
 
     @cached_property
     def radius_max(self) -> float:
         """max(radius of top, radius of bottom)"""
-        return max(self.radius_bottom, self.radius_top)
+        return self._core.radius_max
 
     @cached_property
     def radius_min(self) -> float:
         """min(radius of top, radius of bottom). It can be negative for a large
         sidewall angle.
         """
-        return min(self.radius_bottom, self.radius_top)
-
-    def _radius_z(self, z: float) -> float:
-        """Compute the radius of the cross section at the position z.
-
-        Parameters
-        ----------
-        z : float
-            Position along the axis normal to slab
-        """
-        if isclose(self.sidewall_angle, 0):
-            return self.radius
-
-        radius_middle = self.radius
-        if self.reference_plane == "top":
-            radius_middle += self.finite_length_axis / 2 * self._tanq
-        elif self.reference_plane == "bottom":
-            radius_middle -= self.finite_length_axis / 2 * self._tanq
-
-        return radius_middle - (z - self.center_axis) * self._tanq
-
-    def _local_to_global_side_cross_section(self, coords: list[float], axis: int) -> list[float]:
-        """Map a point (x,y) from local to global coordinate system in the
-        side cross section.
-
-        The definition of the local: y=0 lies at the base if ``sidewall_angle>=0``,
-        and at the top if ``sidewall_angle<0``; x=0 aligns with the corresponding
-        ``self.center``. In both cases, y-axis is pointing towards the narrowing
-        direction of cylinder.
-
-        Parameters
-        ----------
-        axis : int
-            Integer index into 'xyz' (0, 1, 2).
-        coords : list[float, float]
-            The value in the planar coordinate.
-
-        Returns
-        -------
-        Tuple[float, float]
-            The point in the global coordinate for plotting `_intersection_side`.
-
-        """
-
-        # For negative sidewall angle, quantities along axis direction usually needs a flipped sign
-        axis_sign = 1
-        if self.sidewall_angle < 0:
-            axis_sign = -1
-
-        lx_offset, ly_offset = self._order_by_axis(
-            plane_val=coords[0],
-            axis_val=axis_sign * (-self.finite_length_axis / 2 + coords[1]),
-            axis=axis,
-        )
-        _, (x_center, y_center) = self.pop_axis(self.center, axis=axis)
-        return [x_center + lx_offset, y_center + ly_offset]
+        return self._core.radius_min

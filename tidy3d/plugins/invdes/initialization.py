@@ -6,13 +6,13 @@ from abc import ABC, abstractmethod
 from typing import TYPE_CHECKING
 
 import numpy as np
-from flexcompute.core._migration.em.invdes.validation import (
+from flexcompute.core.validation import raise_first_error
+from flexcompute.em.invdes.validation import (
     validate_params_dtype,
     validate_params_range,
     validate_params_rank,
     validate_params_shape,
 )
-from flexcompute.core.validation import raise_first_error
 from pydantic import Field, NonNegativeInt, field_validator
 
 import tidy3d as td
@@ -99,7 +99,7 @@ class CustomInitializationSpec(AbstractInitializationSpec):
     @classmethod
     def _validate_params_range(cls, val: NDArray) -> NDArray:
         """Ensure that all parameter values are between 0 and 1."""
-        from flexcompute.core._migration.em.invdes.schema.initialization import (
+        from flexcompute.em.invdes.schema.initialization import (
             CustomInitializationSpec as CustomInitializationSpecSchema,
         )
 
@@ -112,7 +112,7 @@ class CustomInitializationSpec(AbstractInitializationSpec):
     @always_validate
     def _validate_params_dtype(cls, val: NDArray) -> NDArray:
         """Ensure that params is real-valued."""
-        from flexcompute.core._migration.em.invdes.schema.initialization import (
+        from flexcompute.em.invdes.schema.initialization import (
             CustomInitializationSpec as CustomInitializationSpecSchema,
         )
 
@@ -129,7 +129,7 @@ class CustomInitializationSpec(AbstractInitializationSpec):
     @classmethod
     def _validate_params_3d(cls, val: NDArray) -> NDArray:
         """Ensure that params is a 3D array."""
-        from flexcompute.core._migration.em.invdes.schema.initialization import (
+        from flexcompute.em.invdes.schema.initialization import (
             CustomInitializationSpec as CustomInitializationSpecSchema,
         )
 
@@ -139,7 +139,7 @@ class CustomInitializationSpec(AbstractInitializationSpec):
 
     def create_parameters(self, shape: tuple[int, ...]) -> NDArray:
         """Return the custom parameters provided by the user."""
-        from flexcompute.core._migration.em.invdes.schema.initialization import (
+        from flexcompute.em.invdes.schema.initialization import (
             CustomInitializationSpec as CustomInitializationSpecSchema,
         )
 

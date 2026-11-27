@@ -6,7 +6,7 @@ from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
-import shapely
+from flexcompute.geometry.base import to_polygon_list
 from pydantic import Field
 
 from tidy3d.components.autograd.path_utils import resolve_delegated_autograd_route
@@ -18,22 +18,16 @@ from tidy3d.exceptions import ValidationError
 from .core import (
     _TRANSLATION_PATH,
     Geometry,
-    _bit_operations,
-    _shapely_operations,
 )
-from .utils import cleanup_shapely_object
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
     from typing import Self
-
-    from numpy.typing import NDArray
 
     from tidy3d.components.autograd import AutogradFieldMap
     from tidy3d.components.autograd.derivative_terms import ShapeDerivativeContext
     from tidy3d.components.autograd.types import GeometryAdjointSettings, PathType
     from tidy3d.components.geometry.utils import GeometryType
-    from tidy3d.components.types import Axis, Bound, Coordinate, MatrixReal4x4, Shapely
+    from tidy3d.components.types import Axis, Shapely
     from tidy3d.em.translate.sample_sets import SamplingContext, SurfaceSampleSet
 
 
@@ -66,7 +60,8 @@ class ClipOperation(Geometry):
         base_geometry : shapely.geometry.base.BaseGeometry
             Base geometry for inspection.
         cleanup: bool = False
-            If True, removes extremely small features from each polygon's boundary.
+            If True, applies precision-grid cleanup and boundary simplification;
+            features that collapse on the grid are discarded.
             This is useful for removing artifacts from 2D plots displayed to the user.
 
         Returns
@@ -74,253 +69,7 @@ class ClipOperation(Geometry):
         list[shapely.geometry.base.BaseGeometry]
             Valid polygons retrieved from ``base geometry``.
         """
-        unfiltered_geoms = []
-        if base_geometry.geom_type == "GeometryCollection":
-            unfiltered_geoms = [
-                p
-                for geom in base_geometry.geoms
-                for p in ClipOperation.to_polygon_list(geom, cleanup)
-            ]
-        if base_geometry.geom_type == "MultiPolygon":
-            unfiltered_geoms = [p for p in base_geometry.geoms if not p.is_empty]
-        if base_geometry.geom_type == "Polygon" and not base_geometry.is_empty:
-            unfiltered_geoms = [base_geometry]
-        geoms = []
-        if cleanup:
-            # Optional: "clean" each of the polygons (by removing extremely small or thin features).
-            for geom in unfiltered_geoms:
-                geom_clean = cleanup_shapely_object(geom)
-                if geom_clean.geom_type == "Polygon":
-                    geoms.append(geom_clean)
-                if geom_clean.geom_type == "MultiPolygon":
-                    geoms += [p for p in geom_clean.geoms if not p.is_empty]
-                # Ignore other types of shapely objects (points and lines)
-        else:
-            geoms = unfiltered_geoms
-        return geoms
-
-    @property
-    def _shapely_operation(self) -> Callable[[Shapely, Shapely], Shapely]:
-        """Return a Shapely function equivalent to this operation."""
-        result = _shapely_operations.get(self.operation, None)
-        if not result:
-            raise ValueError(
-                "'operation' must be one of 'union', 'intersection', 'difference', or "
-                "'symmetric_difference'."
-            )
-        return result
-
-    @property
-    def _bit_operation(self) -> Callable[[Any, Any], Any]:
-        """Return a function equivalent to this operation using bit operators."""
-        result = _bit_operations.get(self.operation, None)
-        if not result:
-            raise ValueError(
-                "'operation' must be one of 'union', 'intersection', 'difference', or "
-                "'symmetric_difference'."
-            )
-        return result
-
-    def intersections_tilted_plane(
-        self,
-        normal: Coordinate,
-        origin: Coordinate,
-        to_2D: MatrixReal4x4,
-        cleanup: bool = True,
-        quad_segs: int | None = None,
-        section_tolerance_2d: bool = False,
-    ) -> list[Shapely]:
-        """Return a list of shapely geometries at the plane specified by normal and origin.
-
-        Parameters
-        ----------
-        normal : Coordinate
-            Vector defining the normal direction to the plane.
-        origin : Coordinate
-            Vector defining the plane origin.
-        to_2D : MatrixReal4x4
-            Transformation matrix to apply to resulting shapes.
-        cleanup : bool = True
-            If True, removes extremely small features from each polygon's boundary.
-        quad_segs : Optional[int] = None
-            Number of segments used to discretize circular shapes. If ``None``, uses
-            high-quality visualization settings.
-
-        Returns
-        -------
-        list[shapely.geometry.base.BaseGeometry]
-            List of 2D shapes that intersect plane.
-            For more details refer to
-            `Shapely's Documentation <https://shapely.readthedocs.io/en/stable/project.html>`_.
-        """
-        a = self.geometry_a.intersections_tilted_plane(
-            normal,
-            origin,
-            to_2D,
-            cleanup=cleanup,
-            quad_segs=quad_segs,
-            section_tolerance_2d=section_tolerance_2d,
-        )
-        b = self.geometry_b.intersections_tilted_plane(
-            normal,
-            origin,
-            to_2D,
-            cleanup=cleanup,
-            quad_segs=quad_segs,
-            section_tolerance_2d=section_tolerance_2d,
-        )
-        geom_a = shapely.unary_union([Geometry.evaluate_inf_shape(g) for g in a])
-        geom_b = shapely.unary_union([Geometry.evaluate_inf_shape(g) for g in b])
-        return ClipOperation.to_polygon_list(
-            self._shapely_operation(geom_a, geom_b),
-            cleanup=cleanup,
-        )
-
-    def intersections_plane(
-        self,
-        x: float | None = None,
-        y: float | None = None,
-        z: float | None = None,
-        cleanup: bool = True,
-        quad_segs: int | None = None,
-        section_tolerance_2d: bool = False,
-    ) -> list[Shapely]:
-        """Returns list of shapely geometries at plane specified by one non-None value of x,y,z.
-
-        Parameters
-        ----------
-        x : float = None
-            Position of plane in x direction, only one of x,y,z can be specified to define plane.
-        y : float = None
-            Position of plane in y direction, only one of x,y,z can be specified to define plane.
-        z : float = None
-            Position of plane in z direction, only one of x,y,z can be specified to define plane.
-        cleanup : bool = True
-            If True, removes extremely small features from each polygon's boundary.
-        quad_segs : Optional[int] = None
-            Number of segments used to discretize circular shapes. If ``None``, uses
-            high-quality visualization settings.
-        section_tolerance_2d : bool = False
-            See :meth:`Geometry.intersections_plane`.
-
-        Returns
-        -------
-        list[shapely.geometry.base.BaseGeometry]
-            List of 2D shapes that intersect plane.
-            For more details refer to
-            `Shapely's Documentaton <https://shapely.readthedocs.io/en/stable/project.html>`_.
-        """
-        a = self.geometry_a.intersections_plane(
-            x,
-            y,
-            z,
-            cleanup=cleanup,
-            quad_segs=quad_segs,
-            section_tolerance_2d=section_tolerance_2d,
-        )
-        b = self.geometry_b.intersections_plane(
-            x,
-            y,
-            z,
-            cleanup=cleanup,
-            quad_segs=quad_segs,
-            section_tolerance_2d=section_tolerance_2d,
-        )
-        geom_a = shapely.unary_union([Geometry.evaluate_inf_shape(g) for g in a])
-        geom_b = shapely.unary_union([Geometry.evaluate_inf_shape(g) for g in b])
-        return ClipOperation.to_polygon_list(
-            self._shapely_operation(geom_a, geom_b),
-            cleanup=cleanup,
-        )
-
-    @cached_property
-    def bounds(self) -> Bound:
-        """Returns bounding box min and max coordinates.
-
-        Returns
-        -------
-        tuple[float, float, float], tuple[float, float float]
-            Min and max bounds packaged as ``(minx, miny, minz), (maxx, maxy, maxz)``.
-        """
-        # Overestimates
-        if self.operation == "difference":
-            result = self.geometry_a.bounds
-        elif self.operation == "intersection":
-            bounds = (self.geometry_a.bounds, self.geometry_b.bounds)
-            result = (
-                tuple(max(b[i] for b, _ in bounds) for i in range(3)),
-                tuple(min(b[i] for _, b in bounds) for i in range(3)),
-            )
-            if any(result[0][i] > result[1][i] for i in range(3)):
-                result = ((0, 0, 0), (0, 0, 0))
-        else:
-            bounds = (self.geometry_a.bounds, self.geometry_b.bounds)
-            result = (
-                tuple(min(b[i] for b, _ in bounds) for i in range(3)),
-                tuple(max(b[i] for _, b in bounds) for i in range(3)),
-            )
-        return result
-
-    def inside(self, x: NDArray[float], y: NDArray[float], z: NDArray[float]) -> NDArray[bool]:
-        """For input arrays ``x``, ``y``, ``z`` of arbitrary but identical shape, return an array
-        with the same shape which is ``True`` for every point in zip(x, y, z) that is inside the
-        volume of the :class:`~tidy3d.Geometry`, and ``False`` otherwise.
-
-        Parameters
-        ----------
-        x : np.ndarray[float]
-            Array of point positions in x direction.
-        y : np.ndarray[float]
-            Array of point positions in y direction.
-        z : np.ndarray[float]
-            Array of point positions in z direction.
-
-        Returns
-        -------
-        np.ndarray[bool]
-            ``True`` for every point that is inside the geometry.
-        """
-        inside_a = self.geometry_a.inside(x, y, z)
-        inside_b = self.geometry_b.inside(x, y, z)
-        return self._bit_operation(inside_a, inside_b)
-
-    def inside_meshgrid(
-        self, x: NDArray[float], y: NDArray[float], z: NDArray[float]
-    ) -> NDArray[bool]:
-        """Faster way to check ``self.inside`` on a meshgrid. The input arrays are assumed sorted.
-
-        Parameters
-        ----------
-        x : np.ndarray[float]
-            1D array of point positions in x direction.
-        y : np.ndarray[float]
-            1D array of point positions in y direction.
-        z : np.ndarray[float]
-            1D array of point positions in z direction.
-
-        Returns
-        -------
-        np.ndarray[bool]
-            Array with shape ``(x.size, y.size, z.size)``, which is ``True`` for every
-            point that is inside the geometry.
-        """
-        inside_a = self.geometry_a.inside_meshgrid(x, y, z)
-        inside_b = self.geometry_b.inside_meshgrid(x, y, z)
-        return self._bit_operation(inside_a, inside_b)
-
-    def _volume(self, bounds: Bound) -> float:
-        """Returns object's volume within given bounds."""
-        # Overestimates
-        if self.operation == "intersection":
-            return min(self.geometry_a.volume(bounds), self.geometry_b.volume(bounds))
-        if self.operation == "difference":
-            return self.geometry_a.volume(bounds)
-        return self.geometry_a.volume(bounds) + self.geometry_b.volume(bounds)
-
-    def _surface_area(self, bounds: Bound) -> float:
-        """Returns object's surface area within given bounds."""
-        # Overestimates
-        return self.geometry_a.surface_area(bounds) + self.geometry_b.surface_area(bounds)
+        return to_polygon_list(base_geometry, cleanup=cleanup)
 
     @cached_property
     def _normal_2dmaterial(self) -> Axis:

@@ -5,27 +5,16 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 import autograd.numpy as np
-from flexcompute.core._migration.em.material.medium.comparison import optical_medium_key
+from flexcompute.em.material.medium.comparison import optical_medium_key
 
 from tidy3d.components.base import cached_property
 from tidy3d.components.geometry.base import Box
-from tidy3d.components.medium import (
-    AbstractCustomMedium,
-    FullyAnisotropicMedium,
-    LossyMetalMedium,
-    PECMedium,
-    PMCMedium,
-)
 from tidy3d.components.scene import Scene
-from tidy3d.components.source.base import Source
-from tidy3d.components.source.field import TFSF, FixedAngleSpec, PlaneWave
+from tidy3d.components.source.field import TFSF, PlaneWave
 from tidy3d.components.structure import Structure
 from tidy3d.constants import C_0, inf
 from tidy3d.exceptions import (
     SetupError,
-)
-from tidy3d.packaging import (
-    disable_local_subpixel,
 )
 
 if TYPE_CHECKING:
@@ -218,107 +207,6 @@ def aux_fields(self: Any) -> list[str]:
         if medium.nonlinear_spec is not None:
             fields += medium.nonlinear_spec.aux_fields
     return fields
-
-
-@disable_local_subpixel
-def _validate_tfsf_structure_intersections(self: Any) -> None:
-    """Error if the 4 sidewalls of a TFSF box don't all intersect the same structures.
-    This validator may need to compute permittivities on the grid, so it is called
-    pre-upload rather than at the time of definition. Also errors if any side wall
-    intersects with a custom medium or a fully anisotropic media.
-    """
-    for source_idx, source in enumerate(self.sources):
-        if not isinstance(source, TFSF):
-            continue
-        # get all TFSF surfaces
-        tfsf_surfaces = Source.surfaces(
-            center=source.center, size=source.size, source_time=source.source_time
-        )
-        sidewall_surfaces = []
-        sidewall_structs = []
-        # get the structures that intersect each sidewall
-        for surface in tfsf_surfaces:
-            # ignore the sidewall surface if it falls outside the simulation domain
-            if not self.intersects(surface):
-                continue
-
-            if surface.name[-2] != "xyz"[source.injection_axis]:
-                sidewall_surfaces.append(surface)
-                intersecting_structs = Scene.intersecting_structures(
-                    test_object=surface, structures=self.structures
-                )
-
-                if any(
-                    isinstance(struct.medium, AbstractCustomMedium | FullyAnisotropicMedium)
-                    for struct in intersecting_structs
-                ):
-                    raise SetupError(
-                        f"The surfaces of TFSF source '{source.name}' must not intersect any "
-                        "structures containing a 'CustomMedium' or a 'FullyAnisotropicMedium'."
-                    )
-
-                # Surface-BC media (``LossyMetalMedium``, ``PECMedium``, ``PMCMedium``)
-                # are only rejected at sidewalls of a fixed-angle TFSF source; the
-                # constant-in-plane-k TFSF supports them. Move the structure fully
-                # inside the box, or switch the source to ``FixedInPlaneKSpec``.
-                if isinstance(source.angular_spec, FixedAngleSpec) and any(
-                    isinstance(struct.medium, PECMedium | PMCMedium)
-                    or (
-                        isinstance(struct.medium, LossyMetalMedium) and not struct.medium.penetrable
-                    )
-                    for struct in intersecting_structs
-                ):
-                    self._raise_validation_error_at_loc(
-                        f"Fixed-angle TFSF source '{source.name}' cannot have its sidewalls "
-                        "intersect a 'LossyMetalMedium', 'PECMedium', or 'PMCMedium'. Move the "
-                        "structure fully inside the TFSF box, or use 'FixedInPlaneKSpec' "
-                        "instead.",
-                        "sources",
-                        source_idx,
-                    )
-
-                # if no structures intersect, just add a phantom associated with the simulation
-                # background, to prevent false positives below
-                if not intersecting_structs:
-                    sidewall_structs.append(
-                        [
-                            Structure(
-                                geometry=Box(center=self.center, size=self.size),
-                                medium=self.medium,
-                            )
-                        ]
-                    )
-                else:
-                    sidewall_structs.append(intersecting_structs)
-
-        # let the first wall be a reference, and compare the rest of them to the structures
-        # intersected by that reference wall
-        if len(sidewall_structs) > 1:
-            ref_structs = sidewall_structs[0]
-            test_structs = sidewall_structs[1:]
-            if all(structs == ref_structs for structs in test_structs):
-                continue
-
-            # if the == test doesn't pass, that doesn't mean the materials are necessarily
-            # different, because it's possible that the sidewalls encounter different
-            # `Structure` objects but with an identical material profile, which is still
-            # a valid setup; in this case, compute the epsilon profile on the grid for each
-            # side wall - the profiles must be the same along the injection axis, so we take
-            # a single "stripe" of epsilon as the reference and subtract it from all other
-            # stripes, which should result in zero if all the epsilon profiles are the same
-            freq0 = source.source_time._freq0
-            _, plane_axs = source.pop_axis("xyz", axis=source.injection_axis)
-            ref_eps = self.epsilon(box=sidewall_surfaces[0], coord_key="centers", freq=freq0)
-            kwargs = {plane_axs[0]: 0, plane_axs[1]: 0}
-            ref_eps = ref_eps.isel(**kwargs)
-            for surface in sidewall_surfaces:
-                test_eps = self.epsilon(box=surface, coord_key="centers", freq=freq0) - ref_eps
-                if not np.allclose(test_eps.to_numpy(), 0):
-                    raise SetupError(
-                        f"All sidewalls of the TFSF source '{source.name}' must intersect "
-                        "the same media along the injection axis "
-                        f" '{'xyz'[source.injection_axis]}'."
-                    )
 
 
 @cached_property

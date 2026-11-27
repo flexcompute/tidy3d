@@ -1,4 +1,4 @@
-"""Translate Tidy3D geometries to the core geometries that validate them.
+"""Translate Tidy3D geometries to the core geometries that validate them, and back.
 
 Each translator builds the core's schema record from the geometry's fields, with
 validation, and shares the geometry's arrays rather than copying them. A composite's
@@ -18,7 +18,7 @@ from flexcompute.geometry.composites import (
     TransformedCore,
 )
 from flexcompute.geometry.mesh import TriangleMeshCore
-from flexcompute.geometry.polyslab import PolySlabCore
+from flexcompute.geometry.polyslab import ComplexPolySlabCore, PolySlabCore
 from flexcompute.geometry.primitives import CylinderCore, SphereCore
 from flexcompute.geometry.schema import (
     BoxSchema,
@@ -41,6 +41,7 @@ from tidy3d.components.geometry import polyslab as slabs
 
 if TYPE_CHECKING:
     from flexcompute.geometry.base import GeometryCore
+    from flexcompute.geometry.schema import GeometrySchema
 
 
 def to_core(geometry: base.Geometry) -> GeometryCore:
@@ -95,8 +96,8 @@ def polyslab(geometry: slabs.PolySlab) -> PolySlabCore:
     return PolySlabCore(PolySlabSchema(**_polyslab_fields(geometry)))
 
 
-def complex_polyslab(geometry: slabs.ComplexPolySlabBase) -> PolySlabCore:
-    return PolySlabCore(ComplexPolySlabSchema(**_polyslab_fields(geometry)))
+def complex_polyslab(geometry: slabs.ComplexPolySlabBase) -> ComplexPolySlabCore:
+    return ComplexPolySlabCore(ComplexPolySlabSchema(**_polyslab_fields(geometry)))
 
 
 def _polyslab_fields(geometry: slabs.PolySlab) -> dict[str, Any]:
@@ -146,3 +147,29 @@ def geometry_array(geometry: base.GeometryArray) -> GeometryArrayCore:
         transforms=geometry.transforms,
     )
     return GeometryArrayCore(record)
+
+
+def from_core(record: GeometrySchema) -> base.Geometry:
+    """The Tidy3D geometry of a core ``record``, for the kinds core builds from shapes:
+    slabs, their groups and the differences that cut holes."""
+    match record:
+        case ComplexPolySlabSchema():  # before PolySlabSchema, which it extends
+            return slabs.ComplexPolySlabBase(**polyslab_record_fields(record))
+        case PolySlabSchema():
+            return slabs.PolySlab(**polyslab_record_fields(record))
+        case GeometryGroupSchema():
+            return base.GeometryGroup(
+                geometries=[from_core(member) for member in record.geometries]
+            )
+        case ClipOperationSchema():
+            return base.ClipOperation(
+                operation=record.operation,
+                geometry_a=from_core(record.geometry_a),
+                geometry_b=from_core(record.geometry_b),
+            )
+    raise NotImplementedError(f"'{type(record).__name__}' has no Tidy3D geometry here.")
+
+
+def polyslab_record_fields(record: PolySlabSchema) -> dict[str, Any]:
+    """The fields of a core slab ``record`` that a Tidy3D slab class takes."""
+    return {name: value for name, value in record if name != "type"}

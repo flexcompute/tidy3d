@@ -6,12 +6,13 @@ from abc import ABC, abstractmethod
 from typing import TYPE_CHECKING, Any, Literal
 
 import numpy as np
-from flexcompute.core._migration.em.mode.spec.constants import (
+from flexcompute.core.validation import raise_first_error
+from flexcompute.em.mode.spec.constants import (
     MODE_DATA_KEY_SORT_ORDER,
     MODE_DATA_KEYS,
     _build_sort_order_description,
 )
-from flexcompute.core._migration.em.mode.spec.validation import (
+from flexcompute.em.mode.spec.validation import (
     validate_angle_rotation,
     validate_bend_axis,
     validate_bend_radius,
@@ -23,7 +24,6 @@ from flexcompute.core._migration.em.mode.spec.validation import (
     validate_interpolation_tracking,
     validate_keep_modes_count,
 )
-from flexcompute.core.validation import raise_first_error
 from pydantic import (
     Field,
     FiniteFloat,
@@ -367,8 +367,8 @@ class ModeInterpSpec(Tidy3dBaseModel):
     See Also
     --------
 
-    :class:`ModeSolver`:
-        Mode solver that can use this specification for efficient broadband computation.
+    :class:`ModeSimulation`:
+        Mode simulation that can use this specification for efficient broadband computation.
 
     :class:`ModeSolverMonitor`:
         Monitor that can use this specification to reduce mode computation cost.

@@ -117,7 +117,7 @@ EME (Eigenmode Expansion) is efficient for devices with slowly varying cross-sec
 
 EME can sweep device length without re-solving modes using ``sweep_spec=td.EMELengthSweep(scale_factors=np.linspace(0.5, 2.0, 20))``.
 For broadband EME, list the target frequencies directly in ``EMESimulation.freqs`` and use ``td.EMEModeSpec(interp_spec=...)`` to tune the interpolation cost/accuracy tradeoff.
-If EME drops weakly increasing modes because of tiny negative imaginary effective indices, set ``td.EMEModeSpec(increasing_mode_tolerance=...)``. A mode is dropped only when ``Im(n_eff)`` is more negative than that tolerance, so starting with a small value such as ``1e-6`` is usually appropriate; the default ``0.0`` preserves the previous behavior.
+EME keeps every mode the mode solver returns, since the solver orients each mode forward. A guided mode whose fields reach the PML can still have a slightly negative ``Im(n_eff)``; EME warns when such a mode gains noticeable power over its cell, and then the transverse simulation size should be enlarged. ``td.EMEModeSpec(increasing_mode_tolerance=...)`` drops modes with ``Im(n_eff)`` more negative than the given value; ``0.0`` drops every mode with negative ``Im(n_eff)``.
 For bent EME cells, choose ``td.EMEModeSpec(bend_medium_frame="global")`` when material axes are fixed in physical space, and ``"co_rotating"`` when the material profile should bend with the local cross-section. Bent custom media, including ``td.CustomAnisotropicMedium``, currently require ``"co_rotating"``, and global-frame anisotropic bends, including reciprocal ``td.FullyAnisotropicMedium``, may need multiple cells instead of reusing one bent cell, so check convergence versus the number of EME cells.
 
 .. list-table::
@@ -186,7 +186,7 @@ Common Failure Modes
      - Use ``RunTimeSpec`` with higher ``quality_factor``
    * - Wrong wavelength
      - ``n_eff`` guessed
-     - Use ModeSolver to compute it
+     - Use ModeSimulation to compute it
    * - Autograd TypeError
      - ``float()`` on traced param
      - Never cast traced params
@@ -200,5 +200,5 @@ Coding Discipline
 
 - **Never suppress warnings** — every Tidy3D warning tells you something is wrong. Read it, fix the root cause. Do not use ``warnings.filterwarnings("ignore")``.
 - **Never use try/except to mask failures** — if ``web.run()`` fails, the error tells you what's wrong. Catching and ignoring it means proceeding with garbage.
-- **Never guess physical parameters** — always compute ``n_eff``, grating periods, etc. using ModeSolver or equivalent. This is the number one source of wrong results.
+- **Never guess physical parameters** — always compute ``n_eff``, grating periods, etc. using ModeSimulation or equivalent. This is the number one source of wrong results.
 - **Fix warnings, don't work around them** — search the MCP for the warning text, understand the cause, fix it, verify it's gone.

@@ -573,26 +573,37 @@ def _stack_exact_surface_current_gradients(
 def _fields_for_surface_exact_impl(
     currents_tangential: np.ndarray,
     prepared: _ExactProjectionPrepared,
+    *,
+    batch: bool = False,
 ) -> np.ndarray:
-    """Exact near-field projection kernel evaluated on tangential surface currents."""
+    """Exact near-field projection kernel evaluated on tangential surface currents.
+
+    With ``batch``, ``prepared`` holds a batch of observation points along a trailing axis.
+    """
 
     electric_current, magnetic_current = _expand_tangential_surface_currents(
         currents_tangential, prepared
     )
+    if batch:
+        electric_current = [component[..., None] for component in electric_current]
+        magnetic_current = [component[..., None] for component in magnetic_current]
     e_integrand, h_integrand = _exact_surface_integrands(
         electric_current, magnetic_current, prepared
     )
     return _stack_exact_surface_fields(
         *_integrate_exact_surface_fields(e_integrand, h_integrand, prepared),
         prepared,
+        batch_axis_last=batch,
     )
 
 
 def _fields_for_surface_exact_vjp_impl(
-    g: np.ndarray, prepared: _ExactProjectionPrepared
+    g: np.ndarray, prepared: _ExactProjectionPrepared, *, batch: bool = False
 ) -> np.ndarray:
     """Exact near-field projection VJP with respect to tangential surface currents."""
 
+    if batch:
+        g = anp.moveaxis(g, 0, -1)
     g_electric = _sph_2_car_field_components(g[0], g[1], g[2], prepared.theta_out, prepared.phi_out)
     g_magnetic = _sph_2_car_field_components(g[3], g[4], g[5], prepared.theta_out, prepared.phi_out)
 
@@ -601,6 +612,7 @@ def _fields_for_surface_exact_vjp_impl(
     return _stack_exact_surface_current_gradients(
         *_exact_surface_adjoint_terms(g_electric_integrand, g_magnetic_integrand, prepared),
         prepared,
+        sum_batch_axis=batch,
     )
 
 
@@ -642,45 +654,6 @@ defvjp(
 )
 
 
-def _fields_for_surface_exact_batch_impl(
-    currents_tangential: np.ndarray,
-    prepared: _ExactProjectionPrepared,
-) -> np.ndarray:
-    """Exact near-field projection kernel for a batch of observation points."""
-
-    electric_current, magnetic_current = _expand_tangential_surface_currents(
-        currents_tangential, prepared
-    )
-    electric_current = [component[..., None] for component in electric_current]
-    magnetic_current = [component[..., None] for component in magnetic_current]
-    e_integrand, h_integrand = _exact_surface_integrands(
-        electric_current, magnetic_current, prepared
-    )
-    return _stack_exact_surface_fields(
-        *_integrate_exact_surface_fields(e_integrand, h_integrand, prepared),
-        prepared,
-        batch_axis_last=True,
-    )
-
-
-def _fields_for_surface_exact_batch_vjp_impl(
-    g: np.ndarray, prepared: _ExactProjectionPrepared
-) -> np.ndarray:
-    """Exact near-field projection VJP for a batch of observation points."""
-
-    g = anp.moveaxis(g, 0, -1)
-    g_electric = _sph_2_car_field_components(g[0], g[1], g[2], prepared.theta_out, prepared.phi_out)
-    g_magnetic = _sph_2_car_field_components(g[3], g[4], g[5], prepared.theta_out, prepared.phi_out)
-
-    g_electric_integrand = list(g_electric)
-    g_magnetic_integrand = list(g_magnetic)
-    return _stack_exact_surface_current_gradients(
-        *_exact_surface_adjoint_terms(g_electric_integrand, g_magnetic_integrand, prepared),
-        prepared,
-        sum_batch_axis=True,
-    )
-
-
 @primitive
 def _fields_for_surface_exact_batch_from_static_primitive(
     currents_tangential: np.ndarray,
@@ -692,7 +665,7 @@ def _fields_for_surface_exact_batch_from_static_primitive(
     """Exact batch projection primitive with custom VJP on tangential currents."""
 
     prepared = _prepare_exact_surface_projection_batch(x=x, y=y, z=z, prepared=prepared_static)
-    return _fields_for_surface_exact_batch_impl(currents_tangential, prepared)
+    return _fields_for_surface_exact_impl(currents_tangential, prepared, batch=True)
 
 
 def _fields_for_surface_exact_batch_from_static_vjp(
@@ -707,7 +680,7 @@ def _fields_for_surface_exact_batch_from_static_vjp(
 
     def vjp(g: np.ndarray) -> np.ndarray:
         prepared = _prepare_exact_surface_projection_batch(x=x, y=y, z=z, prepared=prepared_static)
-        return _fields_for_surface_exact_batch_vjp_impl(g, prepared)
+        return _fields_for_surface_exact_vjp_impl(g, prepared, batch=True)
 
     return vjp
 
@@ -728,7 +701,7 @@ def _fields_for_surface_exact_batch_from_coordinates_primitive(
     """Exact batch projection primitive with custom VJPs on currents and coordinates."""
 
     prepared = _prepare_exact_surface_projection_batch_coordinates(coordinates, prepared_static)
-    return _fields_for_surface_exact_batch_impl(currents_tangential, prepared)
+    return _fields_for_surface_exact_impl(currents_tangential, prepared, batch=True)
 
 
 def _fields_for_surface_exact_batch_coordinates_current_vjp(
@@ -741,7 +714,7 @@ def _fields_for_surface_exact_batch_coordinates_current_vjp(
 
     def vjp(g: np.ndarray) -> np.ndarray:
         prepared = _prepare_exact_surface_projection_batch_coordinates(coordinates, prepared_static)
-        return _fields_for_surface_exact_batch_vjp_impl(g, prepared)
+        return _fields_for_surface_exact_vjp_impl(g, prepared, batch=True)
 
     return vjp
 
@@ -758,7 +731,7 @@ def _fields_for_surface_exact_batch_coordinates_coordinate_vjp(
         prepared = _prepare_exact_surface_projection_batch_coordinates(
             coordinates_in, prepared_static
         )
-        return _fields_for_surface_exact_batch_impl(currents_tangential, prepared)
+        return _fields_for_surface_exact_impl(currents_tangential, prepared, batch=True)
 
     def vjp(g: np.ndarray) -> np.ndarray:
         coordinate_vjp, _ = make_vjp(fields_for_coordinates)(coordinates)
@@ -935,7 +908,7 @@ class _ExactFieldProjectionMixin:
             prepared = _prepare_exact_surface_projection_batch(
                 x=x, y=y, z=z, prepared=prepared_static
             )
-            return _fields_for_surface_exact_batch_impl(currents_tangential, prepared)
+            return _fields_for_surface_exact_impl(currents_tangential, prepared, batch=True)
         return _fields_for_surface_exact_batch_from_static_primitive(
             currents_tangential, x, y, z, prepared_static
         )

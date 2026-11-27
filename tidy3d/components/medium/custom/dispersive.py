@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from abc import ABC
+from abc import ABC, abstractmethod
 from functools import partial
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, ClassVar
 
 import autograd.numpy as np
 from pydantic import Field, model_validator
@@ -15,7 +15,8 @@ from tidy3d.components.data.utils import (
     CustomSpatialDataTypeAnnotated,
     _check_same_coordinates,
     _get_numpy_array,
-    _ones_like,
+    _sel_data_inside,
+    _warn_if_not_covered,
     _zeros_like,
 )
 from tidy3d.components.data.validators import validate_no_nans
@@ -58,7 +59,7 @@ from tidy3d.components.medium.lorentz import Lorentz
 from tidy3d.components.medium.pole_residue import DispersiveMedium, PoleResidue
 from tidy3d.components.medium.sellmeier import Sellmeier
 
-from .isotropic import CustomMedium
+from .isotropic import CustomIsotropicMedium, CustomMedium
 
 
 class CustomDispersiveMedium(AbstractCustomMedium, DispersiveMedium, ABC):
@@ -67,13 +68,13 @@ class CustomDispersiveMedium(AbstractCustomMedium, DispersiveMedium, ABC):
     def _derivative_terms(self, paths: list[PathType], target: MediumTarget) -> Compiled:
         """One term: project onto the parameter grid, sum components, contract with d(eps)/dp."""
 
-        from flexcompute.core._migration.em.derivatives import (
+        from flexcompute.em.derivatives import (
             ContractMaterialDerivative,
             DispersiveMaterial,
             FieldProductKernel,
             SumComponents,
         )
-        from flexcompute.core._migration.em.numerical.raw.medium import (
+        from flexcompute.em.numerical.raw.medium import (
             DISPERSIVE_TERM_PARAMETERS,
         )
 
@@ -153,6 +154,38 @@ class CustomDispersiveMedium(AbstractCustomMedium, DispersiveMedium, ABC):
     def is_isotropic(self) -> bool:
         """Whether the medium is isotropic."""
         return True
+
+    @cached_property
+    def is_spatially_uniform(self) -> bool:
+        """Whether the medium is spatially uniform."""
+        eps_inf = getattr(self, "eps_inf", None)
+        if eps_inf is not None and not eps_inf.is_uniform:
+            return False
+        terms = getattr(self, self._traced_indexed_root)
+        return all(coeff.is_uniform for term in terms for coeff in term)
+
+    # Name of ``eps_inf`` in coverage warnings.
+    _eps_inf_label: ClassVar[str] = "Eps inf"
+
+    @property
+    @abstractmethod
+    def _coefficient_labels(self) -> tuple[str, ...]:
+        """Names of each term's coefficients in coverage warnings; set as a class constant."""
+
+    def _sel_custom_data_inside(self, bounds: Bound) -> Self:
+        """Reduce ``eps_inf`` (when the model has one) and each term's data to ``bounds``,
+        warning for data that does not fully cover them."""
+        update = {}
+        eps_inf = getattr(self, "eps_inf", None)
+        if eps_inf is not None:
+            update["eps_inf"] = _sel_data_inside(eps_inf, bounds, self._eps_inf_label)
+        terms_reduced = []
+        for term in getattr(self, self._traced_indexed_root):
+            for label, coeff in zip(self._coefficient_labels, term, strict=True):
+                _warn_if_not_covered(coeff, bounds, label)
+            terms_reduced.append(tuple(coeff.sel_inside(bounds) for coeff in term))
+        update[self._traced_indexed_root] = tuple(terms_reduced)
+        return self.updated_copy(**update)
 
     @cached_property
     def pole_residue(self) -> CustomPoleResidue:
@@ -278,18 +311,8 @@ class CustomPoleResidue(CustomDispersiveMedium, PoleResidue):
 
     _no_nans = validate_no_nans("eps_inf", "poles")
     _warn_if_none = CustomDispersiveMedium._warn_if_data_none("poles")
-
-    @cached_property
-    def is_spatially_uniform(self) -> bool:
-        """Whether the medium is spatially uniform."""
-        if not self.eps_inf.is_uniform:
-            return False
-
-        for coeffs in self.poles:
-            for coeff in coeffs:
-                if not coeff.is_uniform:
-                    return False
-        return True
+    _coefficient_labels: ClassVar[tuple[str, ...]] = ("Pole", "Residue")
+    _eps_inf_label: ClassVar[str] = "eps_inf"
 
     def eps_dataarray_freq(
         self, frequency: float
@@ -329,26 +352,43 @@ class CustomPoleResidue(CustomDispersiveMedium, PoleResidue):
         return tuple((fun_interp(a), fun_interp(c)) for (a, c) in self.poles)
 
     @classmethod
-    def from_medium(cls, medium: CustomMedium) -> Self:
-        """Convert a :class:`.CustomMedium` to a pole residue model.
+    def from_medium(cls, medium: CustomMedium | CustomIsotropicMedium) -> Self:
+        """Convert an isotropic custom medium to a pole residue model.
 
         Parameters
         ----------
-        medium: :class:`.CustomMedium`
-            The medium with permittivity and conductivity to convert.
+        medium: :class:`.CustomMedium` or :class:`.CustomIsotropicMedium`
+            The isotropic medium to convert, defined by explicit permittivity and optional
+            conductivity arrays, or by an isotropic ``eps_dataset``.
 
         Returns
         -------
         :class:`.CustomPoleResidue`
             The pole residue equivalent.
+
+        Raises
+        ------
+        ValidationError
+            If the input is anisotropic or is not a supported custom medium.
         """
+        if not isinstance(medium, (CustomMedium, CustomIsotropicMedium)):
+            raise ValidationError(
+                "'CustomPoleResidue.from_medium' expects a 'CustomMedium' "
+                "or 'CustomIsotropicMedium'."
+            )
+        if not medium.is_isotropic:
+            raise ValidationError(
+                "Cannot convert anisotropic 'CustomMedium' to 'CustomPoleResidue'. "
+                "Convert each diagonal component to 'CustomPoleResidue' and combine them "
+                "in a 'CustomAnisotropicMedium'."
+            )
+        medium_data = medium._medium if isinstance(medium, CustomMedium) else medium
+        conductivity = medium_data.conductivity
         poles = []
-        if medium.conductivity is not None:
-            poles = [(_zeros_like(medium.conductivity), medium.conductivity / (2 * EPSILON_0))]
-        medium_dict = medium.model_dump(
-            exclude={TYPE_TAG_STR, "eps_dataset", "permittivity", "conductivity"}
-        )
-        medium_dict.update({"eps_inf": medium.permittivity, "poles": poles})
+        if conductivity is not None:
+            poles = [(_zeros_like(conductivity), conductivity / (2 * EPSILON_0))]
+        medium_dict = medium_data.model_dump(exclude={TYPE_TAG_STR, "permittivity", "conductivity"})
+        medium_dict.update({"eps_inf": medium_data.permittivity, "poles": poles})
         return CustomPoleResidue.model_validate(medium_dict)
 
     def to_medium(self) -> CustomMedium:
@@ -380,36 +420,6 @@ class CustomPoleResidue(CustomDispersiveMedium, PoleResidue):
     def loss_upper_bound(self) -> float:
         """Not implemented yet."""
         raise SetupError("To be implemented.")
-
-    def _sel_custom_data_inside(self, bounds: Bound) -> Self:
-        """Return a new custom medium that contains the minimal amount data necessary to cover
-        a spatial region defined by ``bounds``.
-
-
-        Parameters
-        ----------
-        bounds : tuple[float, float, float], tuple[float, float float]
-            Min and max bounds packaged as ``(minx, miny, minz), (maxx, maxy, maxz)``.
-
-        Returns
-        -------
-        CustomPoleResidue
-            CustomPoleResidue with reduced data.
-        """
-        if not self.eps_inf.does_cover(bounds=bounds):
-            log.warning("eps_inf spatial data array does not fully cover the requested region.")
-        eps_inf_reduced = self.eps_inf.sel_inside(bounds=bounds)
-        poles_reduced = []
-        for pole, residue in self.poles:
-            if not pole.does_cover(bounds=bounds):
-                log.warning("Pole spatial data array does not fully cover the requested region.")
-
-            if not residue.does_cover(bounds=bounds):
-                log.warning("Residue spatial data array does not fully cover the requested region.")
-
-            poles_reduced.append((pole.sel_inside(bounds), residue.sel_inside(bounds)))
-
-        return self.updated_copy(eps_inf=eps_inf_reduced, poles=tuple(poles_reduced))
 
 
 class CustomSellmeier(CustomDispersiveMedium, Sellmeier):
@@ -458,13 +468,14 @@ class CustomSellmeier(CustomDispersiveMedium, Sellmeier):
 
     _no_nans = validate_no_nans("coeffs")
     _warn_if_none = CustomDispersiveMedium._warn_if_data_none("coeffs")
+    _coefficient_labels: ClassVar[tuple[str, ...]] = ("Sellmeier B coeff", "Sellmeier C coeff")
 
     def _passivity_validation(self) -> Self:
         """Assert passive medium if `allow_gain` is False."""
         # Thin check that calls the core rule with the code of the custom media, which has no
         # location (``Sellmeier`` reports at ``coeffs``). It runs here, and not only on the
         # construction path, so that it comes before the modulation check, as before.
-        from flexcompute.core._migration.em.material.medium.validation import (
+        from flexcompute.em.material.medium.validation import (
             CUSTOM_PASSIVE_SELLMEIER_B,
             validate_sellmeier_passivity,
         )
@@ -481,22 +492,6 @@ class CustomSellmeier(CustomDispersiveMedium, Sellmeier):
             ),
         )
         return self
-
-    @cached_property
-    def is_spatially_uniform(self) -> bool:
-        """Whether the medium is spatially uniform."""
-        for coeffs in self.coeffs:
-            for coeff in coeffs:
-                if not coeff.is_uniform:
-                    return False
-        return True
-
-    def _pole_residue_dict(self) -> dict:
-        """Dict representation of Medium as a pole-residue model."""
-        poles_dict = Sellmeier._pole_residue_dict(self)
-        if len(self.coeffs) > 0:
-            poles_dict.update({"eps_inf": _ones_like(self.coeffs[0][0])})
-        return poles_dict
 
     def eps_dataarray_freq(
         self, frequency: float
@@ -563,37 +558,6 @@ class CustomSellmeier(CustomDispersiveMedium, Sellmeier):
             **kwargs,
         )
 
-    def _sel_custom_data_inside(self, bounds: Bound) -> Self:
-        """Return a new custom medium that contains the minimal amount data necessary to cover
-        a spatial region defined by ``bounds``.
-
-
-        Parameters
-        ----------
-        bounds : tuple[float, float, float], tuple[float, float float]
-            Min and max bounds packaged as ``(minx, miny, minz), (maxx, maxy, maxz)``.
-
-        Returns
-        -------
-        CustomSellmeier
-            CustomSellmeier with reduced data.
-        """
-        coeffs_reduced = []
-        for b_coeff, c_coeff in self.coeffs:
-            if not b_coeff.does_cover(bounds=bounds):
-                log.warning(
-                    "Sellmeier B coeff spatial data array does not fully cover the requested region."
-                )
-
-            if not c_coeff.does_cover(bounds=bounds):
-                log.warning(
-                    "Sellmeier C coeff spatial data array does not fully cover the requested region."
-                )
-
-            coeffs_reduced.append((b_coeff.sel_inside(bounds), c_coeff.sel_inside(bounds)))
-
-        return self.updated_copy(coeffs=tuple(coeffs_reduced))
-
 
 class CustomLorentz(CustomDispersiveMedium, Lorentz):
     """A spatially varying dispersive medium described by the Lorentz model.
@@ -655,17 +619,11 @@ class CustomLorentz(CustomDispersiveMedium, Lorentz):
 
     _no_nans = validate_no_nans("eps_inf", "coeffs")
     _warn_if_none = CustomDispersiveMedium._warn_if_data_none("coeffs")
-
-    @cached_property
-    def is_spatially_uniform(self) -> bool:
-        """Whether the medium is spatially uniform."""
-        if not self.eps_inf.is_uniform:
-            return False
-        for coeffs in self.coeffs:
-            for coeff in coeffs:
-                if not coeff.is_uniform:
-                    return False
-        return True
+    _coefficient_labels: ClassVar[tuple[str, ...]] = (
+        "Lorentz 'de'",
+        "Lorentz 'f'",
+        "Lorentz 'delta'",
+    )
 
     def eps_dataarray_freq(
         self, frequency: float
@@ -684,47 +642,6 @@ class CustomLorentz(CustomDispersiveMedium, Lorentz):
         """
         eps = Lorentz.eps_model(self, frequency)
         return (eps, eps, eps)
-
-    def _sel_custom_data_inside(self, bounds: Bound) -> Self:
-        """Return a new custom medium that contains the minimal amount data necessary to cover
-        a spatial region defined by ``bounds``.
-
-
-        Parameters
-        ----------
-        bounds : tuple[float, float, float], tuple[float, float float]
-            Min and max bounds packaged as ``(minx, miny, minz), (maxx, maxy, maxz)``.
-
-        Returns
-        -------
-        CustomLorentz
-            CustomLorentz with reduced data.
-        """
-        if not self.eps_inf.does_cover(bounds=bounds):
-            log.warning("Eps inf spatial data array does not fully cover the requested region.")
-        eps_inf_reduced = self.eps_inf.sel_inside(bounds=bounds)
-        coeffs_reduced = []
-        for de, f, delta in self.coeffs:
-            if not de.does_cover(bounds=bounds):
-                log.warning(
-                    "Lorentz 'de' spatial data array does not fully cover the requested region."
-                )
-
-            if not f.does_cover(bounds=bounds):
-                log.warning(
-                    "Lorentz 'f' spatial data array does not fully cover the requested region."
-                )
-
-            if not delta.does_cover(bounds=bounds):
-                log.warning(
-                    "Lorentz 'delta' spatial data array does not fully cover the requested region."
-                )
-
-            coeffs_reduced.append(
-                (de.sel_inside(bounds), f.sel_inside(bounds), delta.sel_inside(bounds))
-            )
-
-        return self.updated_copy(eps_inf=eps_inf_reduced, coeffs=tuple(coeffs_reduced))
 
 
 class CustomDrude(CustomDispersiveMedium, Drude):
@@ -782,17 +699,7 @@ class CustomDrude(CustomDispersiveMedium, Drude):
 
     _no_nans = validate_no_nans("eps_inf", "coeffs")
     _warn_if_none = CustomDispersiveMedium._warn_if_data_none("coeffs")
-
-    @cached_property
-    def is_spatially_uniform(self) -> bool:
-        """Whether the medium is spatially uniform."""
-        if not self.eps_inf.is_uniform:
-            return False
-        for coeffs in self.coeffs:
-            for coeff in coeffs:
-                if not coeff.is_uniform:
-                    return False
-        return True
+    _coefficient_labels: ClassVar[tuple[str, ...]] = ("Drude 'f'", "Drude 'delta'")
 
     def eps_dataarray_freq(
         self, frequency: float
@@ -811,40 +718,6 @@ class CustomDrude(CustomDispersiveMedium, Drude):
         """
         eps = Drude.eps_model(self, frequency)
         return (eps, eps, eps)
-
-    def _sel_custom_data_inside(self, bounds: Bound) -> Self:
-        """Return a new custom medium that contains the minimal amount data necessary to cover
-        a spatial region defined by ``bounds``.
-
-
-        Parameters
-        ----------
-        bounds : tuple[float, float, float], tuple[float, float float]
-            Min and max bounds packaged as ``(minx, miny, minz), (maxx, maxy, maxz)``.
-
-        Returns
-        -------
-        CustomDrude
-            CustomDrude with reduced data.
-        """
-        if not self.eps_inf.does_cover(bounds=bounds):
-            log.warning("Eps inf spatial data array does not fully cover the requested region.")
-        eps_inf_reduced = self.eps_inf.sel_inside(bounds=bounds)
-        coeffs_reduced = []
-        for f, delta in self.coeffs:
-            if not f.does_cover(bounds=bounds):
-                log.warning(
-                    "Drude 'f' spatial data array does not fully cover the requested region."
-                )
-
-            if not delta.does_cover(bounds=bounds):
-                log.warning(
-                    "Drude 'delta' spatial data array does not fully cover the requested region."
-                )
-
-            coeffs_reduced.append((f.sel_inside(bounds), delta.sel_inside(bounds)))
-
-        return self.updated_copy(eps_inf=eps_inf_reduced, coeffs=tuple(coeffs_reduced))
 
 
 class CustomDebye(CustomDispersiveMedium, Debye):
@@ -901,17 +774,7 @@ class CustomDebye(CustomDispersiveMedium, Debye):
 
     _no_nans = validate_no_nans("eps_inf", "coeffs")
     _warn_if_none = CustomDispersiveMedium._warn_if_data_none("coeffs")
-
-    @cached_property
-    def is_spatially_uniform(self) -> bool:
-        """Whether the medium is spatially uniform."""
-        if not self.eps_inf.is_uniform:
-            return False
-        for coeffs in self.coeffs:
-            for coeff in coeffs:
-                if not coeff.is_uniform:
-                    return False
-        return True
+    _coefficient_labels: ClassVar[tuple[str, ...]] = ("Debye 'de'", "Debye 'tau'")
 
     def eps_dataarray_freq(
         self, frequency: float
@@ -930,37 +793,3 @@ class CustomDebye(CustomDispersiveMedium, Debye):
         """
         eps = Debye.eps_model(self, frequency)
         return (eps, eps, eps)
-
-    def _sel_custom_data_inside(self, bounds: Bound) -> Self:
-        """Return a new custom medium that contains the minimal amount data necessary to cover
-        a spatial region defined by ``bounds``.
-
-
-        Parameters
-        ----------
-        bounds : tuple[float, float, float], tuple[float, float float]
-            Min and max bounds packaged as ``(minx, miny, minz), (maxx, maxy, maxz)``.
-
-        Returns
-        -------
-        CustomDebye
-            CustomDebye with reduced data.
-        """
-        if not self.eps_inf.does_cover(bounds=bounds):
-            log.warning("Eps inf spatial data array does not fully cover the requested region.")
-        eps_inf_reduced = self.eps_inf.sel_inside(bounds=bounds)
-        coeffs_reduced = []
-        for de, tau in self.coeffs:
-            if not de.does_cover(bounds=bounds):
-                log.warning(
-                    "Debye 'f' spatial data array does not fully cover the requested region."
-                )
-
-            if not tau.does_cover(bounds=bounds):
-                log.warning(
-                    "Debye 'tau' spatial data array does not fully cover the requested region."
-                )
-
-            coeffs_reduced.append((de.sel_inside(bounds), tau.sel_inside(bounds)))
-
-        return self.updated_copy(eps_inf=eps_inf_reduced, coeffs=tuple(coeffs_reduced))

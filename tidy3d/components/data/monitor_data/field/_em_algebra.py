@@ -3,10 +3,10 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 import autograd.numpy as np
-from flexcompute.core._migration.em.numerical.raw import (
+from flexcompute.em.numerical.raw import (
     field_data as field_data_numerics,
 )
-from flexcompute.core._migration.em.numerical.raw import (
+from flexcompute.em.numerical.raw import (
     mode as mode_numerics,
 )
 
@@ -23,12 +23,33 @@ from tidy3d.exceptions import DataError
 from tidy3d.log import log
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from tidy3d.components.data.data_array import DataArray
     from tidy3d.components.data.monitor_data.field.data import FieldData
     from tidy3d.components.data.monitor_data.field.electromagnetic import ElectromagneticFieldData
     from tidy3d.components.data.monitor_data.mode.data import ModeData
     from tidy3d.components.data.monitor_data.mode.solver import ModeSolverData
     from tidy3d.components.types import ArrayFloat2D
+
+
+def _select_fields_numpy(
+    fields: dict[str, DataArray],
+    tangential_dims: list[str],
+    f_sel: int | slice | np.ndarray,
+    m_sel: int | slice | np.ndarray | None,
+    has_mode: bool,
+) -> dict[str, np.ndarray]:
+    """Select, expand dims, transpose, extract numpy."""
+    result = {}
+    for key, field in fields.items():
+        da = field.isel(f=f_sel)
+        if has_mode and m_sel is not None:
+            da = da.isel(mode_index=m_sel)
+        if not has_mode:
+            da = da.expand_dims("mode_index")
+        result[key] = da.transpose("f", "mode_index", *tangential_dims).values
+    return result
 
 
 def _prepare_fields_for_dot(
@@ -75,26 +96,11 @@ def _prepare_fields_for_dot(
     else:
         m_sel_self, m_sel_other, final_modes = None, None, None
 
-    def prepare_field_dict(
-        fields: dict[str, DataArray],
-        f_sel: int | slice | np.ndarray,
-        m_sel: int | slice | np.ndarray | None,
-        has_mode: bool,
-    ) -> dict[str, np.ndarray]:
-        """Select, expand dims, transpose, extract numpy."""
-        result = {}
-        for key, field in fields.items():
-            da = field.isel(f=f_sel)
-            if has_mode and m_sel is not None:
-                da = da.isel(mode_index=m_sel)
-            if not has_mode:
-                da = da.expand_dims("mode_index")
-            result[key] = da.transpose("f", "mode_index", *tangential_dims).values
-        return result
-
-    prepped_fields_self = prepare_field_dict(fields_self, f_sel_self, m_sel_self, self_has_mode)
-    prepped_fields_other = prepare_field_dict(
-        fields_other, f_sel_other, m_sel_other, other_has_mode
+    prepped_fields_self = _select_fields_numpy(
+        fields_self, tangential_dims, f_sel_self, m_sel_self, self_has_mode
+    )
+    prepped_fields_other = _select_fields_numpy(
+        fields_other, tangential_dims, f_sel_other, m_sel_other, other_has_mode
     )
 
     # Build final_coords dict
@@ -103,6 +109,70 @@ def _prepare_fields_for_dot(
         final_coords["mode_index"] = final_modes
 
     return final_coords, prepped_fields_self, prepped_fields_other
+
+
+def _overlap_inputs(
+    self: ElectromagneticFieldData,
+    field_data: FieldData | ModeData | ModeSolverData,
+    method: str,
+    prepare_fields: Callable[
+        [dict[str, DataArray], dict[str, DataArray]],
+        tuple[dict, dict[str, np.ndarray], dict[str, np.ndarray]],
+    ],
+    truncate_to_monitor_bounds: bool,
+) -> tuple[dict, tuple[tuple[np.ndarray, np.ndarray], ...], tuple[np.ndarray, np.ndarray]]:
+    """Aligned coords, ``(E1, H1, E2, H2)`` tangential numpy pairs and area elements for
+    ``dot``-style overlaps, switching to colocated fields when the grids do not match."""
+    use_colocated = mode_numerics.resolve_colocated_default(
+        (
+            {
+                "colocate": self.monitor.colocate,
+                "use_colocated_integration": getattr(
+                    self.monitor, "use_colocated_integration", None
+                ),
+            },
+            {
+                "colocate": field_data.monitor.colocate,
+                "use_colocated_integration": getattr(
+                    field_data.monitor, "use_colocated_integration", None
+                ),
+            },
+        ),
+        None,
+    )
+    if not use_colocated:
+        fields_self = self._tangential_fields
+        fields_other = field_data._tangential_fields
+        if not self._fields_share_tangential_coords(fields_self, fields_other):
+            log.warning(
+                f"Tangential field coordinates do not match in '{method}'; "
+                "switching to colocated-based computation."
+            )
+            use_colocated = True
+
+    if use_colocated:
+        fields_self = self._colocated_tangential_fields
+        fields_other = field_data._interpolated_tangential_fields(self._plane_grid_boundaries)
+        d_area = self._diff_area.to_numpy()
+        dS_numpy = (d_area, d_area)
+    else:
+        dS_EuHv, dS_EvHu, _, _ = self._diff_area_at_yee_positions(
+            truncate_to_monitor_bounds=truncate_to_monitor_bounds
+        )
+        dS_numpy = (dS_EuHv.to_numpy(), dS_EvHu.to_numpy())
+
+    # Determine broadcast behavior and final dimensions (returns numpy arrays directly)
+    final_coords, prepped_fields_self, prepped_fields_other = prepare_fields(
+        fields_self, fields_other
+    )
+
+    # Extract tangential components as tuples (already numpy arrays)
+    u, v = self._tangential_dims
+    E1 = (prepped_fields_self["E" + u], prepped_fields_self["E" + v])
+    H1 = (prepped_fields_self["H" + u], prepped_fields_self["H" + v])
+    E2 = (prepped_fields_other["E" + u], prepped_fields_other["E" + v])
+    H2 = (prepped_fields_other["H" + u], prepped_fields_other["H" + v])
+    return final_coords, (E1, H1, E2, H2), dS_numpy
 
 
 def dot(
@@ -166,54 +236,9 @@ def dot(
         In the non-conjugated definition, modes are orthogonal, but the interpretation of the
         dot product as power carried by a given mode is no longer valid.
     """
-    use_colocated = mode_numerics.resolve_colocated_default(
-        (
-            {
-                "colocate": self.monitor.colocate,
-                "use_colocated_integration": getattr(
-                    self.monitor, "use_colocated_integration", None
-                ),
-            },
-            {
-                "colocate": field_data.monitor.colocate,
-                "use_colocated_integration": getattr(
-                    field_data.monitor, "use_colocated_integration", None
-                ),
-            },
-        ),
-        None,
+    final_coords, (E1, H1, E2, H2), dS_numpy = self._overlap_inputs(
+        field_data, "dot", self._prepare_fields_for_dot, truncate_to_monitor_bounds=False
     )
-    if not use_colocated:
-        fields_self = self._tangential_fields
-        fields_other = field_data._tangential_fields
-        if not self._fields_share_tangential_coords(fields_self, fields_other):
-            log.warning(
-                "Tangential field coordinates do not match in 'dot'; "
-                "switching to colocated-based computation."
-            )
-            use_colocated = True
-
-    if use_colocated:
-        fields_self = self._colocated_tangential_fields
-        fields_other = field_data._interpolated_tangential_fields(self._plane_grid_boundaries)
-        d_area = self._diff_area.to_numpy()
-        dS_numpy = (d_area, d_area)
-    else:
-        dS_EuHv, dS_EvHu, _, _ = self._diff_area_at_yee_positions(truncate_to_monitor_bounds=False)
-        dS_numpy = (dS_EuHv.to_numpy(), dS_EvHu.to_numpy())
-
-    # Determine broadcast behavior and final dimensions (returns numpy arrays directly)
-    final_coords, prepped_fields_self, prepped_fields_other = self._prepare_fields_for_dot(
-        fields_self, fields_other
-    )
-
-    # Extract tangential components as tuples (already numpy arrays)
-    u, v = self._tangential_dims
-    E1 = (prepped_fields_self["E" + u], prepped_fields_self["E" + v])
-    H1 = (prepped_fields_self["H" + u], prepped_fields_self["H" + v])
-    E2 = (prepped_fields_other["E" + u], prepped_fields_other["E" + v])
-    H2 = (prepped_fields_other["H" + u], prepped_fields_other["H" + v])
-
     dot_result = field_data_numerics.dot(
         E1, H1, E2, H2, dS_numpy, conjugate=conjugate, bidirectional=bidirectional
     )
@@ -337,22 +362,12 @@ def _prepare_fields_for_outer_dot(
         self_coords["f"].values, other_coords["f"].values
     )
 
-    def prepare_field_dict(
-        fields: dict[str, DataArray],
-        f_sel: int | slice | np.ndarray,
-        has_mode: bool,
-    ) -> dict[str, np.ndarray]:
-        """Select freq, expand dims, transpose, extract numpy."""
-        result = {}
-        for key, field in fields.items():
-            da = field.isel(f=f_sel)
-            if not has_mode:
-                da = da.expand_dims("mode_index")
-            result[key] = da.transpose("f", "mode_index", *tangential_dims).values
-        return result
-
-    prepped_fields_self = prepare_field_dict(fields_self, f_sel_self, self_has_mode)
-    prepped_fields_other = prepare_field_dict(fields_other, f_sel_other, other_has_mode)
+    prepped_fields_self = _select_fields_numpy(
+        fields_self, tangential_dims, f_sel_self, None, self_has_mode
+    )
+    prepped_fields_other = _select_fields_numpy(
+        fields_other, tangential_dims, f_sel_other, None, other_has_mode
+    )
 
     # Prepare final coords
     final_coords = {"f": common_freqs}
@@ -439,55 +454,12 @@ def outer_dot(
     if not all(a == b for a, b in zip(tan_dims, field_data._tangential_dims)):
         raise DataError("Tangential dimensions must match between the two monitors.")
 
-    use_colocated = mode_numerics.resolve_colocated_default(
-        (
-            {
-                "colocate": self.monitor.colocate,
-                "use_colocated_integration": getattr(
-                    self.monitor, "use_colocated_integration", None
-                ),
-            },
-            {
-                "colocate": field_data.monitor.colocate,
-                "use_colocated_integration": getattr(
-                    field_data.monitor, "use_colocated_integration", None
-                ),
-            },
-        ),
-        None,
+    final_coords, (E1, H1, E2, H2), dS_numpy = self._overlap_inputs(
+        field_data,
+        "outer_dot",
+        self._prepare_fields_for_outer_dot,
+        truncate_to_monitor_bounds=truncate_to_monitor_bounds,
     )
-    if not use_colocated:
-        fields_self = self._tangential_fields
-        fields_other = field_data._tangential_fields
-        if not self._fields_share_tangential_coords(fields_self, fields_other):
-            log.warning(
-                "Tangential field coordinates do not match in 'outer_dot'; "
-                "switching to colocated-based computation."
-            )
-            use_colocated = True
-
-    if use_colocated:
-        fields_self = self._colocated_tangential_fields
-        fields_other = field_data._interpolated_tangential_fields(self._plane_grid_boundaries)
-        d_area = self._diff_area.to_numpy()
-        dS_numpy = (d_area, d_area)
-    else:
-        dS_EuHv, dS_EvHu, _, _ = self._diff_area_at_yee_positions(
-            truncate_to_monitor_bounds=truncate_to_monitor_bounds
-        )
-        dS_numpy = (dS_EuHv.to_numpy(), dS_EvHu.to_numpy())
-
-    # Determine broadcast behavior and final dimensions (returns numpy arrays directly)
-    final_coords, prepped_fields_self, prepped_fields_other = self._prepare_fields_for_outer_dot(
-        fields_self, fields_other
-    )
-
-    # Extract tangential components as tuples (already numpy arrays)
-    u, v = self._tangential_dims
-    E1 = (prepped_fields_self["E" + u], prepped_fields_self["E" + v])
-    H1 = (prepped_fields_self["H" + u], prepped_fields_self["H" + v])
-    E2 = (prepped_fields_other["E" + u], prepped_fields_other["E" + v])
-    H2 = (prepped_fields_other["H" + u], prepped_fields_other["H" + v])
     numpy_result = field_data_numerics.outer_dot(
         E1, H1, E2, H2, dS_numpy, conjugate=conjugate, bidirectional=bidirectional
     )

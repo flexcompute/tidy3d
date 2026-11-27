@@ -20,7 +20,6 @@ from tidy3d.exceptions import (
     Tidy3dError,
     ValidationError,
 )
-from tidy3d.log import log
 
 from .core import (
     _TRANSLATION_PATH,
@@ -31,8 +30,6 @@ from .core import (
 if TYPE_CHECKING:
     from typing import Self
 
-    from numpy.typing import NDArray
-
     from tidy3d.components.autograd.derivative_terms import ShapeDerivativeContext
     from tidy3d.components.autograd.types import GeometryAdjointSettings, PathType
     from tidy3d.components.geometry.utils import GeometryType
@@ -42,7 +39,6 @@ if TYPE_CHECKING:
         Bound,
         Coordinate,
         MatrixReal4x4,
-        Shapely,
     )
     from tidy3d.em.translate.sample_sets import SamplingContext, SurfaceSampleSet
 
@@ -361,112 +357,6 @@ class Transformed(Geometry):
                 (1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0),
             )
         )
-
-    @cached_property
-    def bounds(self) -> Bound:
-        """Returns bounding box min and max coordinates.
-
-        Returns
-        -------
-        tuple[float, float, float], tuple[float, float, float]
-            Min and max bounds packaged as ``(minx, miny, minz), (maxx, maxy, maxz)``.
-        """
-        # The core composes a nested transform into one matrix, so its bounds stay as tight as
-        # those of the composed transform.
-        return self._core.bounds
-
-    def intersections_tilted_plane(
-        self,
-        normal: Coordinate,
-        origin: Coordinate,
-        to_2D: MatrixReal4x4,
-        cleanup: bool = True,
-        quad_segs: int | None = None,
-        section_tolerance_2d: bool = False,
-    ) -> list[Shapely]:
-        """Return a list of shapely geometries at the plane specified by normal and origin.
-
-        Parameters
-        ----------
-        normal : Coordinate
-            Vector defining the normal direction to the plane.
-        origin : Coordinate
-            Vector defining the plane origin.
-        to_2D : MatrixReal4x4
-            Transformation matrix to apply to resulting shapes.
-        cleanup : bool = True
-            If True, removes extremely small features from each polygon's boundary.
-        quad_segs : Optional[int] = None
-            Number of segments used to discretize circular shapes. If ``None``, uses
-            high-quality visualization settings.
-        section_tolerance_2d : bool = False
-            See :meth:`Geometry.intersections_tilted_plane`.
-
-        Returns
-        -------
-        list[shapely.geometry.base.BaseGeometry]
-            List of 2D shapes that intersect plane.
-            For more details refer to
-            `Shapely's Documentation <https://shapely.readthedocs.io/en/stable/project.html>`_.
-        """
-        return self.geometry.intersections_tilted_plane(
-            tuple(np.dot((normal[0], normal[1], normal[2], 0.0), self.transform)[:3]),
-            tuple(np.dot(self.inverse, (origin[0], origin[1], origin[2], 1.0))[:3]),
-            np.dot(to_2D, self.transform),
-            cleanup=cleanup,
-            quad_segs=quad_segs,
-            section_tolerance_2d=section_tolerance_2d,
-        )
-
-    def inside(self, x: NDArray[float], y: NDArray[float], z: NDArray[float]) -> NDArray[bool]:
-        """For input arrays ``x``, ``y``, ``z`` of arbitrary but identical shape, return an array
-        with the same shape which is ``True`` for every point in zip(x, y, z) that is inside the
-        volume of the :class:`~tidy3d.Geometry`, and ``False`` otherwise.
-
-        Parameters
-        ----------
-        x : np.ndarray[float]
-            Array of point positions in x direction.
-        y : np.ndarray[float]
-            Array of point positions in y direction.
-        z : np.ndarray[float]
-            Array of point positions in z direction.
-
-        Returns
-        -------
-        np.ndarray[bool]
-            ``True`` for every point that is inside the geometry.
-        """
-        x = np.array(x)
-        y = np.array(y)
-        z = np.array(z)
-        xyz = np.dot(self.inverse, np.vstack((x.flat, y.flat, z.flat, np.ones(x.size))))
-        return self.geometry.inside(xyz[0], xyz[1], xyz[2]).reshape(x.shape)
-
-    def inside_meshgrid(
-        self, x: NDArray[float], y: NDArray[float], z: NDArray[float]
-    ) -> NDArray[bool]:
-        """Perform ``self.inside`` on a set of sorted 1D coordinates."""
-        from tidy3d.components.geometry.polyslab import PolySlab
-
-        if isinstance(self.geometry, PolySlab):
-            result = self.geometry._inside_transformed_meshgrid(self, x, y, z)
-            if result is not NotImplemented:
-                return result
-
-        return super().inside_meshgrid(x, y, z)
-
-    def _volume(self, bounds: Bound) -> float:
-        """Returns object's volume within given bounds."""
-        # NOTE (Lucas): Bounds are overestimated.
-        vertices = np.dot(self.inverse, self._vertices_from_bounds(bounds))[:3]
-        inverse_bounds = (tuple(vertices.min(axis=1)), tuple(vertices.max(axis=1)))
-        return abs(np.linalg.det(self.transform)) * self.geometry.volume(inverse_bounds)
-
-    def _surface_area(self, bounds: Bound) -> float:
-        """Returns object's surface area within given bounds."""
-        log.warning("Surface area of transformed elements cannot be calculated.")
-        return None
 
     @staticmethod
     def identity() -> MatrixReal4x4:

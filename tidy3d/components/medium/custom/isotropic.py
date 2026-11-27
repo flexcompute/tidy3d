@@ -20,6 +20,8 @@ from tidy3d.components.data.utils import (
     CustomSpatialDataTypeAnnotated,
     _check_same_coordinates,
     _get_numpy_array,
+    _sel_data_inside,
+    _warn_if_not_covered,
     _zeros_like,
 )
 from tidy3d.components.data.validators import validate_no_nans
@@ -197,22 +199,9 @@ class CustomIsotropicMedium(AbstractCustomMedium, Medium):
         CustomMedium
             CustomMedium with reduced data.
         """
-        if not self.permittivity.does_cover(bounds=bounds):
-            log.warning(
-                "Permittivity spatial data array does not fully cover the requested region."
-            )
-        perm_reduced = self.permittivity.sel_inside(bounds=bounds)
-        cond_reduced = None
-        if self.conductivity is not None:
-            if not self.conductivity.does_cover(bounds=bounds):
-                log.warning(
-                    "Conductivity spatial data array does not fully cover the requested region."
-                )
-            cond_reduced = self.conductivity.sel_inside(bounds=bounds)
-
         return self.updated_copy(
-            permittivity=perm_reduced,
-            conductivity=cond_reduced,
+            permittivity=_sel_data_inside(self.permittivity, bounds, "Permittivity"),
+            conductivity=_sel_data_inside(self.conductivity, bounds, "Conductivity"),
         )
 
 
@@ -426,7 +415,7 @@ class CustomMedium(AbstractCustomMedium):
         )
 
     @cached_property
-    def _medium(self) -> CustomAnisotropicMedium:
+    def _medium(self) -> CustomIsotropicMedium | CustomAnisotropicMedium:
         """Internal representation in the form of
         either `CustomIsotropicMedium` or `CustomAnisotropicMedium`.
         """
@@ -756,31 +745,13 @@ class CustomMedium(AbstractCustomMedium):
         CustomMedium
             CustomMedium with reduced data.
         """
-
-        perm_reduced = None
-        if self.permittivity is not None:
-            if not self.permittivity.does_cover(bounds=bounds):
-                log.warning(
-                    "Permittivity spatial data array does not fully cover the requested region."
-                )
-            perm_reduced = self.permittivity.sel_inside(bounds=bounds)
-
-        cond_reduced = None
-        if self.conductivity is not None:
-            if not self.conductivity.does_cover(bounds=bounds):
-                log.warning(
-                    "Conductivity spatial data array does not fully cover the requested region."
-                )
-            cond_reduced = self.conductivity.sel_inside(bounds=bounds)
-
+        perm_reduced = _sel_data_inside(self.permittivity, bounds, "Permittivity")
+        cond_reduced = _sel_data_inside(self.conductivity, bounds, "Conductivity")
         eps_reduced = None
         if self.eps_dataset is not None:
             eps_reduced_dict = {}
             for key, comp in self.eps_dataset.field_components.items():
-                if not comp.does_cover(bounds=bounds):
-                    log.warning(
-                        f"{key} spatial data array does not fully cover the requested region."
-                    )
+                _warn_if_not_covered(comp, bounds, key)
                 eps_reduced_dict[key] = comp.sel_inside(bounds=bounds)
             eps_reduced = PermittivityDataset(**eps_reduced_dict)
 
@@ -799,7 +770,7 @@ class CustomMedium(AbstractCustomMedium):
         the target reads (an anisotropic parent's mismatch) is zero.
         """
 
-        from flexcompute.core._migration.em.derivatives import (
+        from flexcompute.em.derivatives import (
             FieldProductKernel,
             ScaleImaginary,
             SumFrequencies,

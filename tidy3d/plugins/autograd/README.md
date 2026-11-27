@@ -134,7 +134,6 @@ This compression is intentionally conservative:
 * Sources that split field components across monitors on one support are merged first, so the plan does not depend on whether components were recorded by one monitor or several.
 * Different monitor supports may be compressed together in one batch, but each support must have a consistent spatial/component layout across its frequencies.
 * Volumetric sources, duplicate frequencies on the same support, unsupported layouts, and profile matrices exceeding `field_source_pca_max_matrix_entries` fall back to standard grouping.
-* Simulations using symmetry currently use the standard grouping path.
 * The PCA result is used only when the final number of adjoint source groups is strictly smaller than the standard frequency-versus-port grouping result.
 * Temporal synthesis additionally requires a readable field-decay record showing the forward run decayed below its shutoff threshold, because it sizes the synthesized pulses from the measured forward duration and its frequency-domain equivalence assumes the forward fields decayed. Without that record, or when the forward ended at its `run_time` cap, the synthesis is skipped with a warning and a fallback pipeline handles the sources. This means the forward simulation must keep a positive `shutoff`: with the criterion disabled there is no decay threshold to reach, and the warning says so rather than suggesting a longer run.
 
@@ -362,6 +361,7 @@ Many of the tools are geared towards topology optimization, where the goal is to
 *   **Filtering**: Functions like `make_circular_filter`, `make_conic_filter`, `make_gaussian_filter`, and `make_filter` apply a convolution to the raw design parameters. This is a standard technique to enforce a minimum length scale and create smooth, manufacturable features.
 *   **Projection**: To ensure the final design consists of distinct materials (e.g., silicon or air), projection functions like `tanh_projection`, `ramp_projection`, and `smoothed_projection` are used. They smoothly binarize the continuous design parameters to values like 0 and 1.
 *   **Penalties**: To further guide the optimization, you can add penalty terms to your objective function. The toolkit includes `make_curvature_penalty` to control the curvature of boundaries and `make_erosion_dilation_penalty` to enforce minimum feature sizes.
+*   **Length-scale constraints** (experimental): `make_length_scale_constraint` returns the solid and void minimum length-scale constraints of Zhou et al. Pass it the result of `FilterAndProject.evaluate(params, beta, eta)`, whose `design` is the density to simulate, so the constraint measures that same pass with a conic filter at `eta = 0.5`. Switch them on in the final `beta = inf` stage, as constraints or as penalty terms.
 
 These operations can be easily connected using the `chain` utility to create a standard data processing pipeline for your parameters.
 

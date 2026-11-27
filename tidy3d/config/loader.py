@@ -310,7 +310,7 @@ def canonical_config_directory() -> Path:
 
 
 def _warn_legacy_dir_ignored(*, canonical_dir: Path, legacy_dir: Path) -> None:
-    if legacy_dir.exists():
+    if _exists(legacy_dir):
         log.warning(
             f"Using canonical configuration directory at '{canonical_dir}'. "
             f"Found legacy directory at '{legacy_dir}', which will be ignored. "
@@ -336,27 +336,23 @@ def resolve_config_directory() -> Path:
     if base_override:
         base_path = Path(base_override).expanduser().resolve()
         path = base_path / "config"
-        if path.is_dir():
-            return path
-        if _is_writable(path.parent):
+        if _is_usable_config_dir(path):
             return path
         log.warning(
-            "'TIDY3D_BASE_DIR' is not writable; using temporary configuration directory instead."
+            "'TIDY3D_BASE_DIR' is not writable; using temporary configuration directory instead.",
+            log_once=True,
         )
         return _temporary_config_dir()
 
     canonical_dir = canonical_config_directory()
     legacy_dir = legacy_config_directory()
-    if canonical_dir.is_dir():
-        _warn_legacy_dir_ignored(canonical_dir=canonical_dir, legacy_dir=legacy_dir)
-        return canonical_dir
-    if _is_writable(canonical_dir.parent):
+    if _is_usable_config_dir(canonical_dir):
         _warn_legacy_dir_ignored(canonical_dir=canonical_dir, legacy_dir=legacy_dir)
         return canonical_dir
 
     fallback_dir = _temporary_config_dir()
 
-    if legacy_dir.exists():
+    if _exists(legacy_dir):
         log.warning(
             f"Configuration found in removed legacy location '{legacy_dir}', which will be "
             "ignored.",
@@ -364,8 +360,8 @@ def resolve_config_directory() -> Path:
         )
 
     log.warning(
-        f"Unable to write to '{canonical_dir}'; falling back to temporary directory "
-        f"'{fallback_dir}'."
+        f"Unable to use '{canonical_dir}'; falling back to temporary directory '{fallback_dir}'.",
+        log_once=True,
     )
     return fallback_dir
 
@@ -381,6 +377,26 @@ def _temporary_config_dir() -> Path:
     base = Path(tempfile.gettempdir()) / "tidy3d"
     base.mkdir(mode=0o700, exist_ok=True)
     return base / "config"
+
+
+def _is_usable_config_dir(path: Path) -> bool:
+    """Return whether ``path`` is a folder, or a folder that can be created.
+
+    On Windows, ``Path.is_dir()`` raises ``PermissionError`` when access to the folder is denied,
+    for example inside a sandbox. Such a folder cannot be used.
+    """
+    try:
+        return path.is_dir() or _is_writable(path.parent)
+    except OSError:
+        return False
+
+
+def _exists(path: Path) -> bool:
+    """Return whether ``path`` exists; ``False`` if access to it is denied."""
+    try:
+        return path.exists()
+    except OSError:
+        return False
 
 
 def _is_writable(path: Path) -> bool:

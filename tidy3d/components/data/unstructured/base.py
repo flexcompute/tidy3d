@@ -9,12 +9,16 @@ from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
-from flexcompute.core._migration.em.data.validation import (
+from flexcompute.core.validation import raise_first_error
+from flexcompute.em.data.validation import (
     validate_cell_vertex_range,
     validate_points_index,
     validate_values_index,
 )
-from flexcompute.core.validation import raise_first_error
+from flexcompute.em.numerical.raw.spatial import (
+    cell_indices_are_integral,
+    compact_mesh_indices,
+)
 from pandas import RangeIndex
 from pydantic import Field, field_validator, model_validator
 from xarray import DataArray as XrDataArray
@@ -400,12 +404,12 @@ class UnstructuredDataset(Tidy3dBaseModel, np.lib.mixins.NDArrayOperatorsMixin, 
     @classmethod
     @always_validate
     def match_cells_to_vtk_type(cls, val: CellDataArray) -> CellDataArray:
-        """Check that cell connections does not have duplicate points."""
-        if vtk is None:
-            return val
-
-        # using val.astype(np.int32/64) directly causes issues when dataarray are later checked ==
-        return CellDataArray(val.data.astype(vtk["id_type"], copy=False), coords=val.coords)
+        """Validate cell indices and normalize their integer storage dtype."""
+        if not cell_indices_are_integral(val.data):
+            raise ValidationError("Cell vertex indices must be finite integers.")
+        # Point indices must also be integers when optional VTK is unavailable.
+        dtype = vtk["id_type"] if vtk is not None else np.intp
+        return CellDataArray(val.data.astype(dtype, copy=False), coords=val.coords)
 
     @field_validator("cells")
     @classmethod
@@ -624,16 +628,9 @@ class UnstructuredDataset(Tidy3dBaseModel, np.lib.mixins.NDArrayOperatorsMixin, 
         That is, points that are not used in any grid cell.
         """
 
-        used_indices = np.unique(cells.values.ravel())
-        num_points = len(points)
-
-        if len(used_indices) != num_points or np.any(np.diff(used_indices) != 1):
-            min_index = np.min(used_indices)
-            map_len = np.max(used_indices) - min_index + 1
-            index_map = np.zeros(map_len)
-            index_map[used_indices - min_index] = np.arange(len(used_indices))
-
-            cells = CellDataArray(data=index_map[cells.data - min_index], coords=cells.coords)
+        used_indices, remapped_cells = compact_mesh_indices(len(points), cells.data)
+        if remapped_cells is not None:
+            cells = CellDataArray(data=remapped_cells, coords=cells.coords)
             points = PointDataArray(points.data[used_indices, :], dims=["index", "axis"])
             values = values.sel(index=used_indices)
             if "index" in values.coords:
@@ -664,7 +661,7 @@ class UnstructuredDataset(Tidy3dBaseModel, np.lib.mixins.NDArrayOperatorsMixin, 
     def __array_ufunc__(
         self, ufunc: np.ufunc, method: str, *inputs: Self | numbers.Number, **kwargs: Any
     ) -> Self | tuple[Self, ...] | None:
-        """Override of numpy functions."""
+        """Apply NumPy operations to scalars or datasets with identical mesh indexing."""
 
         out = kwargs.get("out", ())
         for x in inputs + out:
@@ -675,6 +672,19 @@ class UnstructuredDataset(Tidy3dBaseModel, np.lib.mixins.NDArrayOperatorsMixin, 
             ):
                 raise Tidy3dNotImplementedError(
                     f"Cannot perform arithmetic operations between instances of different classes ({type(self)} and {type(x)})."
+                )
+
+            if (
+                isinstance(x, type(self))
+                and x is not self
+                and (
+                    not np.array_equal(x._points_3d_array, self._points_3d_array)
+                    or not np.array_equal(x.cells.values, self.cells.values)
+                )
+            ):
+                raise DataError(
+                    "Arithmetic requires identical mesh points and connectivity. "
+                    "Interpolate the datasets onto a common grid before combining them."
                 )
 
         # Defer to the implementation of the ufunc on unwrapped values.
@@ -774,7 +784,7 @@ class UnstructuredDataset(Tidy3dBaseModel, np.lib.mixins.NDArrayOperatorsMixin, 
         if self.is_complex:
             # vtk doesn't support complex numbers
             # so we will store our complex array as a two-component vtk array
-            data_values = self.values.values.view("(2,)float")
+            data_values = self.values.values.view((self.values.values.real.dtype, (2,)))
         else:
             data_values = self.values.values
 
@@ -835,6 +845,50 @@ class UnstructuredDataset(Tidy3dBaseModel, np.lib.mixins.NDArrayOperatorsMixin, 
         )
 
     @classmethod
+    def _from_vtk_numpy(
+        cls,
+        points_numpy: ArrayLike,
+        cells_numpy: ArrayLike,
+        values: IndexedDataArrayTypes,
+        remove_degenerate_cells: bool,
+        remove_unused_points: bool,
+        warn_unused_points: bool,
+        **data: Any,
+    ) -> Self:
+        """Pack point coordinates and flat VTK cell connectivity into a dataset."""
+        num_cells = len(cells_numpy) // cls._cell_num_vertices()
+        cells_numpy = np.reshape(cells_numpy, (num_cells, cls._cell_num_vertices()))
+
+        cells = CellDataArray(
+            cells_numpy,
+            coords={
+                "cell_index": np.arange(num_cells),
+                "vertex_index": np.arange(cls._cell_num_vertices()),
+            },
+        )
+
+        points = PointDataArray(
+            points_numpy,
+            coords={"index": np.arange(len(points_numpy)), "axis": np.arange(cls._point_dims())},
+        )
+
+        if remove_degenerate_cells:
+            cells = cls._remove_degenerate_cells(cells=cells)
+
+        if remove_unused_points:
+            points, values, cells = cls._remove_unused_points(
+                points=points, values=values, cells=cells
+            )
+
+        return cls._construct_from_vtk_arrays(
+            warn_unused_points=warn_unused_points,
+            **data,
+            points=points,
+            cells=cells,
+            values=values,
+        )
+
+    @classmethod
     @requires_vtk
     def _from_vtk_obj(
         cls,
@@ -874,36 +928,13 @@ class UnstructuredDataset(Tidy3dBaseModel, np.lib.mixins.NDArrayOperatorsMixin, 
                     f"Unsupported cell types found in 'vtkUnstructuredGrid' for '{cls.__name__}'."
                 )
 
-        # pack point and cell information into Tidy3D arrays
-        num_cells = len(cells_numpy) // cls._cell_num_vertices()
-        cells_numpy = np.reshape(cells_numpy, (num_cells, cls._cell_num_vertices()))
-
-        cells = CellDataArray(
-            cells_numpy,
-            coords={
-                "cell_index": np.arange(num_cells),
-                "vertex_index": np.arange(cls._cell_num_vertices()),
-            },
-        )
-
-        points = PointDataArray(
+        return cls._from_vtk_numpy(
             points_numpy,
-            coords={"index": np.arange(len(points_numpy)), "axis": np.arange(cls._point_dims())},
-        )
-
-        if remove_degenerate_cells:
-            cells = cls._remove_degenerate_cells(cells=cells)
-
-        if remove_unused_points:
-            points, values, cells = cls._remove_unused_points(
-                points=points, values=values, cells=cells
-            )
-
-        return cls._construct_from_vtk_arrays(
+            cells_numpy,
+            values,
+            remove_degenerate_cells=remove_degenerate_cells,
+            remove_unused_points=remove_unused_points,
             warn_unused_points=warn_unused_points,
-            points=points,
-            cells=cells,
-            values=values,
         )
 
     @requires_vtk
@@ -1086,7 +1117,7 @@ class UnstructuredDataset(Tidy3dBaseModel, np.lib.mixins.NDArrayOperatorsMixin, 
             # we store our complex array as a two-component vtk array
             # so here we convert that into a single component complex array
             if (num_components == 2 and expect_complex is None) or expect_complex is True:
-                values_numpy = values_numpy.view("complex")
+                values_numpy = values_numpy.view(np.result_type(values_numpy.dtype, np.complex64))
 
             new_shape = [num_points]
             if isinstance(field, dict):

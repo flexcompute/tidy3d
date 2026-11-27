@@ -4,8 +4,6 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
-import autograd.numpy as np
-
 from tidy3d.components.base import cached_property
 from tidy3d.components.boundary import (
     PML,
@@ -178,12 +176,3 @@ def num_pml_layers(self: Any) -> list[tuple[float, float]]:
                 num_layers[idx_i][idx_j] = boundary.num_layers
 
     return num_layers
-
-
-def _num_non_pml_cells(self: Any) -> int:
-    """Number of grid cells in the simulation domain excluding PML/absorber layers."""
-    non_pml_cells_dim = []
-    for num_cells_dim, num_pml_layers_dim in zip(self.grid.num_cells, self.num_pml_layers):
-        num_pml_cells_dim = num_pml_layers_dim[0] + num_pml_layers_dim[1]
-        non_pml_cells_dim.append(num_cells_dim - num_pml_cells_dim)
-    return int(np.prod(non_pml_cells_dim))

@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
-from abc import abstractmethod
 from typing import TYPE_CHECKING, Any
 
 import autograd.numpy as np
 import shapely
+from flexcompute.geometry import gds as core_gds
+from flexcompute.geometry.base import evaluate_inf_shape
+from flexcompute.geometry.plot import sections as core_plot
+from flexcompute.geometry.plot.paths import polygon_path
+from flexcompute.geometry.plot.style import PlotStyle
 
 from tidy3d.components.autograd import get_static
 from tidy3d.components.transformation import RotationAroundAxis
@@ -15,12 +19,10 @@ from tidy3d.components.viz.axes_utils import (
     equal_aspect,
     set_default_labels_and_title,
 )
-from tidy3d.components.viz.descartes import polygon_patch, polygon_path, polygon_paths
+from tidy3d.components.viz.paths import polygon_paths
 from tidy3d.components.viz.styles import PLOT_BUFFER
 from tidy3d.constants import LARGE_NUMBER
 from tidy3d.exceptions import SetupError
-
-from .constants import GDS_MAX_COORDINATE_INDEX
 
 if TYPE_CHECKING:
     from numpy.typing import ArrayFloat3D, ArrayLike, NDArray
@@ -30,12 +32,16 @@ if TYPE_CHECKING:
         Axis,
         Bound,
         Coordinate,
-        Coordinate2D,
         LengthUnit,
         Shapely,
     )
     from tidy3d.components.viz.plot_params import PlotParams
     from tidy3d.components.viz.visualization_spec import VisualizationSpec
+
+
+def _style(plot_params: PlotParams) -> PlotStyle:
+    """The core style of Tidy3D plot parameters, which name the same patch keywords."""
+    return PlotStyle(**plot_params.to_kwargs())
 
 
 @equal_aspect
@@ -76,25 +82,14 @@ def plot(
     matplotlib.axes._subplots.Axes
         The supplied or created matplotlib axes.
     """
-
-    # find shapes that intersect self at plane
-    axis, _position = self.parse_xyz_kwargs(x=x, y=y, z=z)
-    shapes_intersect = self.to_static().intersections_plane(
-        x=x, y=y, z=z, section_tolerance_2d=True
-    )
-
+    self.parse_xyz_kwargs(x=x, y=y, z=z)  # the same check and message as before
     plot_params = self.plot_params
     if viz_spec is not None:
         plot_params = plot_params.override_with_viz_spec(viz_spec)
     plot_params = plot_params.include_kwargs(**patch_kwargs)
-
-    # for each intersection, plot the shape
-    for shape in shapes_intersect:
-        ax = self.plot_shape(shape, plot_params=plot_params, ax=ax)
-
-    # clean up the axis display
-    ax = self.add_ax_lims(axis=axis, ax=ax)
-    ax.set_aspect("equal")
+    ax = core_plot.plot(
+        self._core, ax, x=x, y=y, z=z, style=_style(plot_params), buffer=PLOT_BUFFER
+    )
     # Add the default axis labels, tick labels, and title
     from .box import Box
 
@@ -109,28 +104,7 @@ def plot_shape(
     ax: Ax,
 ) -> Ax:
     """Defines how a shape is plotted on a matplotlib axes."""
-    if shape.geom_type in (
-        "MultiPoint",
-        "MultiLineString",
-        "MultiPolygon",
-        "GeometryCollection",
-    ):
-        for sub_shape in shape.geoms:
-            ax = self.plot_shape(shape=sub_shape, plot_params=plot_params, ax=ax)
-
-        return ax
-
-    _shape = evaluate_inf_shape(shape)
-
-    if _shape.geom_type == "LineString":
-        xs, ys = zip(*_shape.coords)
-        ax.plot(xs, ys, color=plot_params.facecolor, linewidth=plot_params.linewidth)
-    elif _shape.geom_type == "Point":
-        ax.scatter(shape.x, shape.y, color=plot_params.facecolor)
-    else:
-        patch = polygon_patch(_shape, **plot_params.to_kwargs())
-        ax.add_artist(patch)
-    return ax
+    return core_plot.plot_section(ax, shape, _style(plot_params))
 
 
 def plot_shapes(
@@ -251,29 +225,6 @@ def _get_plot_labels(axis: Axis) -> tuple[str, str]:
     return xlabel, ylabel
 
 
-def _get_plot_limits(
-    self,  # pyrefly: ignore[implicit-any-parameter]
-    axis: Axis,
-    buffer: float = PLOT_BUFFER,
-) -> tuple[Coordinate2D, Coordinate2D]:
-    """Gets planar coordinate limits for cross section plots.
-
-    Parameters
-    ----------
-    axis : int
-        Integer index into 'xyz' (0,1,2).
-    buffer : float = 0.3
-        Amount of space to add around the limits on the + and - sides.
-
-    Returns
-    -------
-        tuple[float, float], tuple[float, float]
-    The x and y plot limits, packed as ``(xmin, xmax), (ymin, ymax)``.
-    """
-    _, ((xmin, ymin), (xmax, ymax)) = self._pop_bounds(axis=axis)
-    return (xmin - buffer, xmax + buffer), (ymin - buffer, ymax + buffer)
-
-
 def add_ax_lims(
     self,  # pyrefly: ignore[implicit-any-parameter]
     axis: Axis,
@@ -296,14 +247,7 @@ def add_ax_lims(
     matplotlib.axes._subplots.Axes
         The supplied or created matplotlib axes.
     """
-    (xmin, xmax), (ymin, ymax) = self._get_plot_limits(axis=axis, buffer=buffer)
-
-    # note: axes limits dont like inf values, so we need to evaluate them first if present
-    xmin, xmax, ymin, ymax = self._evaluate_inf((xmin, xmax, ymin, ymax))
-
-    ax.set_xlim(xmin, xmax)
-    ax.set_ylim(ymin, ymax)
-    return ax
+    return core_plot.set_plane_limits(ax, self.bounds, axis, buffer=buffer)
 
 
 def add_ax_labels_and_title(
@@ -353,13 +297,6 @@ def _evaluate_inf(array: ArrayLike) -> NDArray[np.floating]:
     """Processes values and evaluates any infs into large (signed) numbers."""
     array = get_static(np.array(array))
     return np.where(np.isinf(array), np.sign(array) * LARGE_NUMBER, array)
-
-
-def evaluate_inf_shape(shape: Shapely) -> Shapely:
-    """Returns shape (or array of shapes) with inf vertices replaced by large numbers."""
-    if not np.isinf(shapely.bounds(shape)).any():
-        return shape
-    return shapely.transform(shape, _evaluate_inf, include_z=None)
 
 
 def pop_axis(coord: tuple[Any, Any, Any], axis: int) -> tuple[Any, tuple[Any, Any]]:
@@ -438,43 +375,10 @@ def _validate_gds_precision(
     context: str,
 ) -> float:
     """Validate that the requested GDS precision is safe for the written polygons."""
-    if not np.isfinite(gds_precision) or gds_precision <= 0:
-        raise SetupError(
-            f"Requested 'gds_precision={gds_precision:.6g} um' in {context} must be "
-            "positive and finite."
-        )
-
-    if not polygons:
-        return gds_precision
-
-    max_abs_coord = 0.0
-    for polygon in polygons:
-        bbox = polygon.bounding_box()
-        if bbox is None:
-            continue
-        for point in bbox:
-            for value in point:
-                coordinate = float(value)
-                if not np.isfinite(coordinate):
-                    raise SetupError(
-                        f"Cannot export non-finite GDS coordinate '{coordinate}' in "
-                        f"{context}. Use finite geometry bounds before exporting to GDS."
-                    )
-                max_abs_coord = max(max_abs_coord, abs(coordinate))
-
-    if max_abs_coord <= 0:
-        return gds_precision
-
-    min_safe_precision = float(np.nextafter(max_abs_coord / GDS_MAX_COORDINATE_INDEX, np.inf))
-    if gds_precision >= min_safe_precision:
-        return gds_precision
-
-    raise SetupError(
-        f"Requested 'gds_precision={gds_precision:.6g} um' in {context} is too fine for "
-        f"the export bounds (+/-{max_abs_coord:.6g} um). The minimum safe precision is "
-        f"'{min_safe_precision:.6g} um' to stay within the signed 32-bit GDS coordinate "
-        "range. Use a larger 'gds_precision'."
-    )
+    try:
+        return core_gds.precision_for(polygons, gds_precision, context=context)
+    except ValueError as error:
+        raise SetupError(str(error)) from None
 
 
 def parse_two_xyz_kwargs(**xyz: Any) -> list[tuple[Axis, float]]:
@@ -578,11 +482,6 @@ def volume(self, bounds: Bound = None) -> float:  # pyrefly: ignore[implicit-any
     return self._volume(bounds)
 
 
-@abstractmethod
-def _volume(self, bounds: Bound) -> float:  # pyrefly: ignore[implicit-any-parameter]
-    """Returns object's volume within given bounds."""
-
-
 def surface_area(self, bounds: Bound = None) -> float:  # pyrefly: ignore[implicit-any-parameter]
     """Returns object's surface area with optional bounds.
 
@@ -601,8 +500,3 @@ def surface_area(self, bounds: Bound = None) -> float:  # pyrefly: ignore[implic
         bounds = self.bounds
 
     return self._surface_area(bounds)
-
-
-@abstractmethod
-def _surface_area(self, bounds: Bound) -> float:  # pyrefly: ignore[implicit-any-parameter]
-    """Returns object's surface area within given bounds."""

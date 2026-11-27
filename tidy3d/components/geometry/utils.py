@@ -6,17 +6,20 @@ from collections import defaultdict
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
-import shapely
+from flexcompute.geometry import polyslab as core_polyslab
+from flexcompute.geometry.base import warnings_to
+from flexcompute.geometry.polygons import UnsupportedShapeError
+from flexcompute.geometry.sections import merge_sections
 from shapely.geometry import (
     Polygon,
 )
 from shapely.geometry.base import (
     BaseMultipartGeometry,
 )
-from shapely.ops import linemerge
 
 from tidy3d.components.types import Shapely
 from tidy3d.exceptions import SetupError, Tidy3dError
+from tidy3d.log import log
 
 from . import base, mesh, polyslab, primitives
 
@@ -25,7 +28,6 @@ if TYPE_CHECKING:
 
     from tidy3d.components.geometry.base import Box
     from tidy3d.components.types import (
-        ArrayFloat2D,
         Axis,
         MatrixReal4x4,
         PlanePosition,
@@ -114,7 +116,8 @@ def merging_geometries_on_plane(
     interior_disjoint_geometries: bool = False
         If ``True``, geometries of different properties on the plane must not be overlapping.
     cleanup : bool = True
-        If True, removes extremely small features from each polygon's boundary.
+        If True, applies precision-grid cleanup and boundary simplification;
+        features that collapse on the grid are discarded.
     quad_segs : Optional[int] = None
         Number of segments used to discretize circular shapes. If ``None``, uses
         high-quality visualization settings.
@@ -144,77 +147,7 @@ def merging_geometries_on_plane(
         for shape in shapes_plane:
             shapes.append((prop, shape, shape.bounds))
 
-    if interior_disjoint_geometries:
-        # No need to consider overlapping. We simply group shapes by property, and union_all
-        # shapes of the same property.
-        shapes_by_prop = defaultdict(list)
-        for prop, shape, _ in shapes:
-            shapes_by_prop[prop].append(shape)
-        # union shapes of same property, handling zero-area geometries (LineStrings, Points)
-        # separately since .buffer(0) collapses them to empty
-        _zero_area_types = ("LineString", "MultiLineString", "Point", "MultiPoint")
-        results = []
-        for prop, prop_shapes in shapes_by_prop.items():
-            polys = [s for s in prop_shapes if s.geom_type not in _zero_area_types]
-            zero_area = [s for s in prop_shapes if s.geom_type in _zero_area_types]
-            merged_parts = []
-            if polys:
-                unionized = shapely.union_all(polys).buffer(0).normalize()
-                if not unionized.is_empty:
-                    merged_parts.append(unionized)
-            if zero_area:
-                merged = shapely.union_all(zero_area)
-                unionized = (
-                    linemerge(merged).normalize()
-                    if merged.geom_type == "MultiLineString"
-                    else merged.normalize()
-                )
-                if not unionized.is_empty:
-                    merged_parts.append(unionized)
-            if len(merged_parts) == 1:
-                results.append((prop, merged_parts[0]))
-            elif len(merged_parts) > 1:
-                combined = shapely.GeometryCollection(merged_parts).normalize()
-                results.append((prop, combined))
-        return results
-
-    background_shapes = []
-    for prop, shape, bounds in shapes:
-        minx, miny, maxx, maxy = bounds
-
-        # loop through background_shapes (note: all background are non-intersecting or merged)
-        for index, (_prop, _shape, _bounds) in enumerate(background_shapes):
-            _minx, _miny, _maxx, _maxy = _bounds
-
-            # do a bounding box check to see if any intersection to do anything about
-            if minx > _maxx or _minx > maxx or miny > _maxy or _miny > maxy:
-                continue
-
-            # look more closely to see if intersected.
-            if shape.disjoint(_shape):
-                continue
-
-            # different prop, remove intersection from background shape
-            if prop != _prop:
-                diff_shape = (_shape - shape).buffer(0).normalize()
-                # mark background shape for removal if nothing left
-                if diff_shape.is_empty or len(diff_shape.bounds) == 0:
-                    background_shapes[index] = None
-                else:
-                    background_shapes[index] = (_prop, diff_shape, diff_shape.bounds)
-            # same prop, unionize shapes and mark background shape for removal
-            else:
-                shape = (shape | _shape).buffer(0).normalize()
-                background_shapes[index] = None
-
-        # after doing this with all background shapes, add this shape to the background
-        background_shapes.append((prop, shape, shape.bounds))
-
-        # remove any existing background shapes that have been marked as 'None'
-        background_shapes = [b for b in background_shapes if b is not None]
-
-    # filter out any remaining None or empty shapes (shapes with area completely removed)
-    return [(prop, shape) for (prop, shape, _) in background_shapes if shape]
+    return merge_sections(shapes, interior_disjoint_geometries)
 
 
 def flatten_groups(
@@ -548,68 +481,24 @@ def from_shapely(
     :class:`~tidy3d.Geometry`
         Geometry extruded from the 2D data.
     """
-    if shape.geom_type == "LinearRing":
-        if sidewall_angle == 0:
-            return polyslab.PolySlab(
-                vertices=shape.coords[:-1],
-                axis=axis,
-                slab_bounds=slab_bounds,
-                dilation=dilation,
-                reference_plane=reference_plane,
+
+    from tidy3d.em.translate.geometry import from_core
+
+    failure: core_polyslab.SlabRuleError | UnsupportedShapeError | None = None
+    with log as consolidated_logger, warnings_to(consolidated_logger.warning):
+        try:
+            record = core_polyslab.from_shapely(
+                shape, axis, slab_bounds, dilation, sidewall_angle, reference_plane
             )
-        group = polyslab.ComplexPolySlabBase(
-            vertices=shape.coords[:-1],
-            axis=axis,
-            slab_bounds=slab_bounds,
-            dilation=dilation,
-            sidewall_angle=sidewall_angle,
-            reference_plane=reference_plane,
-        ).geometry_group
-        return group.geometries[0] if len(group.geometries) == 1 else group
-
-    if shape.geom_type == "Polygon":
-        exterior = from_shapely(
-            shape.exterior, axis, slab_bounds, dilation, sidewall_angle, reference_plane
-        )
-        interior = [
-            from_shapely(hole, axis, slab_bounds, -dilation, -sidewall_angle, reference_plane)
-            for hole in shape.interiors
-        ]
-        if len(interior) == 0:
-            return exterior
-        interior = interior[0] if len(interior) == 1 else base.GeometryGroup(geometries=interior)
-        return base.ClipOperation(operation="difference", geometry_a=exterior, geometry_b=interior)
-
-    if shape.geom_type in {"MultiPolygon", "GeometryCollection"}:
-        return base.GeometryGroup(
-            geometries=[
-                from_shapely(geo, axis, slab_bounds, dilation, sidewall_angle, reference_plane)
-                for geo in shape.geoms
-            ]
-        )
-
-    raise Tidy3dError(f"Shape {shape} cannot be converted to Geometry.")
-
-
-def vertices_from_shapely(shape: Shapely) -> ArrayFloat2D:
-    """Iterate over the polygons of a shapely geometry returning the vertices.
-
-    Parameters
-    ----------
-    shape : shapely.geometry.base.BaseGeometry
-        Shapely primitive to have its vertices extracted. It must be a linear ring, a polygon or a
-        collection of any of those.
-
-    Returns
-    -------
-    list[tuple[ArrayFloat2D]]
-        List of tuples ``(exterior, *interiors)``.
-    """
-    if shape.geom_type == "LinearRing":
-        return [(shape.coords[:-1],)]
-    if shape.geom_type == "Polygon":
-        return [(shape.exterior.coords[:-1], *tuple(hole.coords[:-1] for hole in shape.interiors))]
-    if shape.geom_type in {"MultiPolygon", "GeometryCollection"}:
-        return sum(vertices_from_shapely(geo) for geo in shape.geoms)
-
-    raise Tidy3dError(f"Shape {shape} cannot be converted to Geometry.")
+        except (core_polyslab.SlabRuleError, UnsupportedShapeError) as error:
+            failure = error
+    # Tidy3D's geometry and errors are built after the block: a Tidy3D error, or a slab's
+    # rule error, logs itself when built, and inside the block the log emits only its first
+    # message, so an earlier warning would hide it
+    if failure is None:
+        return from_core(record)
+    if isinstance(failure, core_polyslab.SlabRuleError):
+        # Tidy3D's own slab raises at the field that breaks the rule, as an upright slab does
+        from_core(failure.record)
+        raise SetupError(str(failure))
+    raise Tidy3dError(str(failure))

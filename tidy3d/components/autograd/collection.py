@@ -35,6 +35,8 @@ from .spacing import SamplingScanIndex, adjoint_sampling_resolution
 from .staging import (
     _fully_anisotropic_trigger,
     _metal_like_trigger,
+    _pec_trigger_from_neighbors,
+    _pec_trigger_is_unconditional,
     is_pec_surface,
     pec_sample_spacing,
     stage_sample_sets,
@@ -94,7 +96,8 @@ def collect_adjoint_sample_sets(
             # their elements from the discretization wavelength, so it follows the grid too: the
             # scan's floor (a twentieth of the free-space wavelength) would leave a circle a
             # polygon coarser than the grid on fine (RF) grids.
-            spacing = pec_sample_spacing(simulation.grid, bounds, spacing)
+            skip = tuple(axis for axis, size in enumerate(simulation.size) if size == 0)
+            spacing = pec_sample_spacing(simulation.grid, bounds, spacing, skip=skip)
             material_wavelength = settings.points_per_wavelength * spacing
         ctx = SamplingContext(
             bounds=bounds,
@@ -102,6 +105,9 @@ def collect_adjoint_sample_sets(
             simulation_bounds=simulation.bounds,
             spacing=spacing,
             material_wavelength=material_wavelength,
+            # the same trigger gates PEC staging, and with it the collar, in stage_sample_sets
+            pec_contact=_pec_trigger_is_unconditional(structure, simulation)
+            or _pec_trigger_from_neighbors(structure, simulation, scan_index),
         )
 
         sample_sets = geometry._make_adjoint_sample_sets(

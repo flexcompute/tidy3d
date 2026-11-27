@@ -212,13 +212,13 @@ class AdvancedFastFitterParam(Tidy3dBaseModel):
         """Must have max_loss >= min_loss."""
         # Thin check kept off the construction path for performance: the fitter copies
         # FastFitterData, which inherits this check, about 2000 times per fit.
-        from flexcompute.core._migration.em.material.dispersion_fitter.schema.dispersion_fitter import (
+        from flexcompute.core.validation import raise_first_error
+        from flexcompute.em.material.dispersion_fitter.schema.dispersion_fitter import (
             AdvancedFastFitterParam as AdvancedFastFitterParamSchema,
         )
-        from flexcompute.core._migration.em.material.dispersion_fitter.validation import (
+        from flexcompute.em.material.dispersion_fitter.validation import (
             validate_loss_bounds,
         )
-        from flexcompute.core.validation import raise_first_error
 
         param = AdvancedFastFitterParamSchema.model_construct(loss_bounds=val)
         raise_first_error(validate_loss_bounds(param), ValidationError)
@@ -310,13 +310,13 @@ class FastFitterData(AdvancedFastFitterParam):
         """Must have eps_inf >= 1 unless it is being optimized.
         In the latter case, it will be made >= 1 later."""
         # Thin check kept off the construction path for performance, as the loss bounds.
-        from flexcompute.core._migration.em.material.dispersion_fitter.schema.dispersion_fitter import (
+        from flexcompute.core.validation import raise_first_error
+        from flexcompute.em.material.dispersion_fitter.schema.dispersion_fitter import (
             FastFitterData as FastFitterDataSchema,
         )
-        from flexcompute.core._migration.em.material.dispersion_fitter.validation import (
+        from flexcompute.em.material.dispersion_fitter.validation import (
             validate_eps_inf,
         )
-        from flexcompute.core.validation import raise_first_error
 
         data = FastFitterDataSchema.model_construct(
             eps_inf=self.eps_inf, optimize_eps_inf=self.optimize_eps_inf

@@ -7,7 +7,7 @@ from math import isclose
 from typing import TYPE_CHECKING
 
 import shapely
-from flexcompute.core._migration.em.numerical.raw import microwave as microwave_numerics
+from flexcompute.em.numerical.raw import microwave as microwave_numerics
 from pydantic import Field
 from shapely.geometry import LineString, Polygon
 
@@ -282,7 +282,7 @@ class ModePlaneAnalyzer(Box):
         bounding_boxes = []
         for shape in filtered_conductor_shapely:
             box = bounding_box_from_shapely(shape)
-            boxes = self._apply_symmetries(symmetry, sim_box.center, box)
+            boxes = self._apply_symmetries(mode_symmetry_3d, sim_box.center, box)
             for box in boxes:
                 box_snapped = snap_box_to_grid(grid, box, snap_spec)
                 bounding_boxes.append(box_snapped)

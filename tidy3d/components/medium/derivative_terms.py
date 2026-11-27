@@ -12,7 +12,7 @@ from functools import partial
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
-from flexcompute.core._migration.em.derivatives import (
+from flexcompute.em.derivatives import (
     FieldProductKernel,
     Integrate,
     Key,

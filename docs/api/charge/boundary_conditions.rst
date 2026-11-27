@@ -3,16 +3,19 @@
 Boundary Conditions
 -----------------------------
 
-A boundary condition pairs a *condition* (the physical constraint, e.g. an
-applied voltage) with a *placement* (where on the geometry it is applied) via a
-:class:`HeatChargeBoundarySpec`. Collect these in
+A :class:`HeatChargeBoundarySpec` pairs a condition, such as an applied voltage,
+with a placement, the part of the geometry where it applies. Collect these in
 ``HeatChargeSimulation.boundary_spec``.
 
 .. note::
-   A charge simulation requires at least **two** ``VoltageBC`` boundaries. When a
-   ``SteadyCapacitanceMonitor`` is present, one of the voltage sources must sweep
-   an array of voltages (``len(voltage) > 1``) so the capacitance can be
-   computed from the DC sweep.
+   A charge simulation needs at least two contacts, made with
+   :class:`VoltageBC` or :class:`CurrentBC`, and at least one of them must be a
+   :class:`VoltageBC` to fix the potential. Entries on the same
+   :class:`ChargeConductorMedium` structure with the same source count as one
+   terminal. When all contacts form a single terminal, the simulation is
+   rejected if that terminal is swept or carries an ``SSACVoltageSource``, and
+   warns otherwise. A ``SteadyCapacitanceMonitor`` requires a :class:`VoltageBC` whose
+   source sweeps an array of voltages.
 
 Specifications
 ^^^^^^^^^^^^^^
@@ -28,9 +31,12 @@ Specifications
 Types
 ^^^^^^^^^^^^^^^^^
 
-The condition applied at the boundary. ``VoltageBC`` and ``CurrentBC`` draw
-their excitation from the SPICE source classes documented on the
-:doc:`/api/spice` page.
+A boundary takes one of these conditions. ``VoltageBC`` and ``CurrentBC`` take
+their excitation from the source classes documented on the
+:doc:`/api/spice` page. ``CurrentBC`` and ``SurfaceRecombinationBC`` are
+supported only by the accelerated solver. See
+:ref:`charge-accelerated-only-features` for every feature the legacy solver
+does not support.
 
 .. autosummary::
    :toctree: ../_autosummary/
@@ -42,52 +48,38 @@ their excitation from the SPICE source classes documented on the
    SurfaceRecombinationBC
 
 .. note::
-   Schottky contacts are opt-in on :class:`VoltageBC` via
-   ``model="schottky_mott"``. The Schottky-Mott barrier
-   :math:`\phi_{Bn} = W - \chi`, :math:`\phi_{Bp} = E_g - \phi_{Bn}` is
-   built from per-medium material properties: ``work_function`` on the
-   adjacent :class:`ChargeConductorMedium`, and ``electron_affinity``,
-   ``richardson_electron``, ``richardson_hole`` on the adjacent
-   :class:`SemiconductorMedium`. The default ``model="ohmic"`` is
-   the standard ohmic contact. Schottky contacts are supported only by
-   the accelerated charge solver (``use_accelerated_solver=True``) and
-   compose with DC sweeps, small-signal AC analyses, and Fermi-Dirac
-   carrier statistics (``fermi_dirac=True``).
+   Contacts are ohmic by default. ``model="schottky_mott"`` on a
+   :class:`VoltageBC` or :class:`CurrentBC` makes a Schottky contact. Its
+   electron barrier follows the Schottky-Mott rule,
+   :math:`\phi_{Bn} = W - \chi`, and its hole barrier is
+   :math:`\phi_{Bp} = E_g - \phi_{Bn}`. Carriers cross it by thermionic
+   emission. It requires ``work_function`` on the metal, and
+   ``electron_affinity``, ``richardson_electron`` and ``richardson_hole`` on the
+   :class:`SemiconductorMedium` it touches. Schottky contacts are supported
+   only by the accelerated solver. See :class:`VoltageBC` for the model.
 
 .. note::
-   A :class:`VoltageBC` whose faces all lie on an insulator is a gate: it
-   takes its potential reference from the metal work function :math:`W`.
-   Place it on the gate metal's
-   :class:`StructureBoundary`, or on the
-   :class:`StructureStructureInterface` between the metal and the insulator,
-   with ``work_function`` set on the metal's :class:`ChargeConductorMedium`;
-   the contacted face must adjoin a metal carrying that property.
-   Because the gate potential is referenced to the vacuum level,
-   every :class:`SemiconductorMedium` must then carry ``electron_affinity``.
-   Reported potentials are measured against the electron affinity
-   :math:`\chi_\mathrm{ref}` of the reference semiconductor, so a monitor
-   reads :math:`V - (W - \chi_\mathrm{ref})` on the gate face. The reference
-   semiconductor is the background ``medium`` when it is a
-   :class:`SemiconductorMedium`, and otherwise the first semiconductor
-   structure in priority order (for the default priority mode, the first one
-   listed in ``structures``); in a device with one semiconductor material
-   :math:`\chi_\mathrm{ref}` is simply its :math:`\chi`.
-   Any :class:`VoltageBC` with a face on an insulator -- a gate, or an ohmic
-   or Schottky contact whose metal is clad by an insulator -- is supported
-   only by the accelerated charge solver (``use_accelerated_solver=True``),
-   because only it references such a face to the metal work function.
+   A contact whose faces all lie on insulators is a gate. It needs a
+   :class:`VoltageBC`, ``work_function`` on the gate metal, and
+   ``electron_affinity`` on every :class:`SemiconductorMedium`. The gate face
+   sits at :math:`V - (W - \chi_\mathrm{ref})`, where
+   :math:`\chi_\mathrm{ref}` is the electron affinity of the reference
+   semiconductor. That is the background ``medium`` if it is a
+   :class:`SemiconductorMedium`, and otherwise the semiconductor structure with
+   the lowest priority, the first one in ``structures`` among equal priorities.
+   Any :class:`VoltageBC` with a face on an insulator is
+   supported only by the accelerated solver.
 
-   Touching contact faces must prescribe the same electric potential at their
-   shared points and have compatible small-signal drives. Separate contact
-   boundaries to bias those terminals independently.
+   Touching contacts must prescribe the same potential at their shared points
+   and compatible small-signal drives.
 
 Surface Recombination Models
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-The kinetic model of a :class:`SurfaceRecombinationBC`.
+These are the recombination models of a :class:`SurfaceRecombinationBC`.
 :class:`SurfaceShockleyReedHallRecombination` applies on free surfaces,
-semiconductor/insulator interfaces and junctions between regions of the same
-material. A heterojunction takes
+semiconductor/insulator interfaces, junctions between regions of the same
+material and ohmic contacts. A heterojunction takes
 :class:`HeterojunctionSurfaceShockleyReedHallRecombination`, whose interface
 trap captures carriers from both sides.
 
@@ -102,8 +94,9 @@ trap captures carriers from both sides.
 Placement
 ^^^^^^^^^^^^^^^^^
 
-Where a condition is applied: on an interface between structures or mediums, on
-a structure's outer boundary, or on the simulation domain boundary.
+A placement sets where a condition applies: on an interface between structures
+or mediums, on the boundary of a structure, or on the faces of the simulation
+domain.
 
 .. autosummary::
    :toctree: ../_autosummary/

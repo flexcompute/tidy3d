@@ -15,6 +15,16 @@ if TYPE_CHECKING:
 from . import constants
 
 
+def _has_lossy_metal(self: Any) -> bool:
+    """Whether the background or a structure is a ``LossyMetalMedium``.
+
+    It reads the media directly: ``scene.mediums`` compares every pair of media to drop
+    duplicates, which costs much for custom media and which a type check does not need.
+    """
+    media = (self.medium, *(structure.medium for structure in self.structures))
+    return any(isinstance(medium, LossyMetalMedium) for medium in media)
+
+
 def validate_rf_type(self: Any) -> bool:
     """Whether the simulation contains RF-classified components.
 
@@ -24,9 +34,8 @@ def validate_rf_type(self: Any) -> bool:
     - Source frequencies below 300 GHz
     - Monitor frequencies below 300 GHz
     """
-    for mat in self.scene.mediums:
-        if isinstance(mat, LossyMetalMedium):
-            return True
+    if _has_lossy_metal(self):
+        return True
     if len(self.lumped_elements) > 0:
         return True
     if (self.frequency_range[0] < constants.RF_FREQ_WARNING) and (self.frequency_range[0] != 0):
@@ -63,10 +72,8 @@ def _warn_rf_license(self: Any) -> None:
     rf_component_breakdown_msg = ""
 
     # 1) lossy metal
-    for mat in self.scene.mediums:
-        if isinstance(mat, LossyMetalMedium):
-            rf_component_breakdown_msg += "\n - Contains a 'LossyMetalMedium'."
-            break
+    if _has_lossy_metal(self):
+        rf_component_breakdown_msg += "\n - Contains a 'LossyMetalMedium'."
 
     # 2) lumped elements
     if len(self.lumped_elements) > 0:

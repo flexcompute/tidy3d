@@ -290,12 +290,16 @@ class ThermalContactResistance(HeatChargeBC):
     proportional to the heat flux crossing it. This models thin thermally-resistive
     interfaces (imperfect bonding, grain boundaries, phonon mismatch between thin films)
     without meshing them. This condition can only be placed on an interface between two
-    solids (:class:`StructureStructureInterface` or :class:`MediumMediumInterface`).
+    solids (:class:`StructureStructureInterface` or :class:`MediumMediumInterface`), and the
+    interface must not reach an edge where a third structure meets it: another solid, a
+    ``ChargeConductorMedium`` with a solid heat medium on the accelerated solver, or, in a
+    charge simulation, a structure meshed only for the charge solve, such as an insulator
+    without a heat medium. Such a setup is rejected before it is meshed.
 
     This boundary condition is applied by the heat solver, including when heat is coupled
     with electrical conduction and in non-isothermal charge simulations run by the
-    accelerated charge solver. There it cannot be placed between two semiconductors or on a
-    conductor, and it is not supported with ``use_accelerated_solver=False``.
+    accelerated charge solver. There it cannot be placed between two semiconductors, and it
+    is not supported with ``use_accelerated_solver=False``.
 
     Example
     -------

@@ -11,10 +11,7 @@ from .array import GeometryArray
 from .box import Box
 from .clip_operation import ClipOperation
 from .constants import (
-    GDS_MAX_COORDINATE_INDEX,
-    POLY_DISTANCE_TOLERANCE,
     POLY_GRID_SIZE,
-    POLY_TOLERANCE_RATIO,
 )
 from .core import (
     _BOX_FACES,
@@ -22,13 +19,9 @@ from .core import (
 )
 from .geometry_group import GeometryGroup
 from .transformed import Transformed
-from .utils import cleanup_shapely_object
 
 __all__ = [
-    "GDS_MAX_COORDINATE_INDEX",
-    "POLY_DISTANCE_TOLERANCE",
     "POLY_GRID_SIZE",
-    "POLY_TOLERANCE_RATIO",
     "_BOX_FACES",
     "Box",
     "Centered",
@@ -40,5 +33,4 @@ __all__ = [
     "Planar",
     "SimplePlaneIntersection",
     "Transformed",
-    "cleanup_shapely_object",
 ]

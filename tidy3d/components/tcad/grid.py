@@ -378,13 +378,11 @@ class AutoUnstructuredGrid(UnstructuredGrid):
 
     Notes
     -----
-    ``AutoUnstructuredGrid`` supports:
-
-    - baseline refinement at interfaces separating regions with different active
-      heat or charge properties, including excluded-conductor charge contacts,
-    - custom ``interface_refinements`` may use :class:`StructureBoundary`,
-      :class:`StructureStructureInterface`, and
-      :class:`MediumMediumInterface`.
+    The grid refines every interface between two regions that both take part in the heat or
+    the charge solve and differ in their properties for it, and every face where a charge
+    conductor touches a semiconductor or an insulator. ``interface_refinements``
+    adds refinement on interfaces selected with a :class:`StructureBoundary`,
+    :class:`StructureStructureInterface` or :class:`MediumMediumInterface`.
 
     Adjacent structures with identical active material, source, and boundary
     properties may be treated as one region and do not receive baseline interface

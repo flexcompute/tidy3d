@@ -3,7 +3,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 import autograd.numpy as np
-from flexcompute.core._migration.em.numerical.raw import field_data as field_data_numerics
+from flexcompute.em.numerical.raw import field_data as field_data_numerics
 from pydantic import Field
 
 from tidy3d.components.base import cached_property
@@ -105,7 +105,9 @@ class FieldProjectionCartesianData(AbstractFieldProjectionData):
     def poynting(self) -> ScalarFieldDataArray:
         """Time-averaged Poynting vector for field data associated to a Cartesian field projection monitor."""
         fc = self.fields_cartesian
-        dim1, dim2 = self.tangential_dims
+        dims = "xyz"
+        axis = self.monitor.proj_axis
+        dim1, dim2 = dims[axis - 2], dims[axis - 1]
 
         e1 = fc["E" + dim1]
         e2 = fc["E" + dim2]
@@ -146,17 +148,16 @@ class FieldProjectionCartesianData(AbstractFieldProjectionData):
         r = self.coords_spherical["r"][..., None]
         old_phase = self.propagation_factor(dist=r, k=k, is_2d_simulation=self.is_2d_simulation)
 
-        # update the field components' projection distance
+        # Move a copy to the new plane before calculating its propagation factor.
         norm_dir, _ = self.monitor.pop_axis(["x", "y", "z"], axis=self.monitor.proj_axis)
-        for field in self.field_components.values():
-            field[norm_dir] = np.atleast_1d(proj_distance)
-
-        # the phase factor associated with the new distance must be applied
-        r = self.coords_spherical["r"][..., None]
+        plane = {norm_dir: np.atleast_1d(proj_distance)}
+        fields = {name: field.assign_coords(plane) for name, field in self.field_components.items()}
+        monitor = self.monitor.updated_copy(proj_distance=proj_distance)
+        new_data = self.copy(deep=False, update={**fields, "monitor": monitor})
+        r = new_data.coords_spherical["r"][..., None]
         new_phase = self.propagation_factor(dist=r, k=k, is_2d_simulation=self.is_2d_simulation)
 
-        # net phase
         phase = new_phase / old_phase
-
-        # compute updated fields and their coordinates
-        return self.make_renormalized_data(phase, proj_distance)
+        # out-of-place, so components sharing one buffer are not scaled once per alias
+        fields = {name: field * phase for name, field in new_data.field_components.items()}
+        return new_data.copy(deep=False, update=fields)

@@ -51,11 +51,16 @@ def normalize_profile_name(name: str) -> str:
 class SectionAccessor:
     """Attribute proxy that routes assignments back through the manager."""
 
+    # No instance __dict__, so pytest>=9.2 monkeypatch restores fields via setattr, not delattr.
+    __slots__ = ("_manager", "_path")
+
     def __init__(self, manager: ConfigManager, path: str) -> None:
         self._manager = manager
         self._path = path
 
     def __getattr__(self, name: str) -> Any:
+        if name == "__dict__":
+            raise AttributeError(name)
         model = self._manager._get_model(self._path)
         if model is None:
             raise AttributeError(f"Section '{self._path}' is not available")

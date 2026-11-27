@@ -16,6 +16,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Generator
     from os import PathLike
     from types import TracebackType
+    from typing import IO
 
     from pydantic import BaseModel
     from rich.progress import Progress as RichProgress
@@ -448,6 +449,66 @@ def get_aware_datetime() -> datetime:
     return datetime.now().astimezone()
 
 
+class _ReplaceUnencodable:
+    """Text stream wrapper that writes ``"?"`` for characters the stream cannot encode.
+
+    Python writes to a pipe or a file with the locale encoding. On Windows, this is often a
+    legacy code page such as cp1252, which has no character for ``"↑"``. A plain ``write`` then
+    raises ``UnicodeEncodeError``. This happens, for example, when a tool or an agent runs a
+    Python script and reads its output.
+    """
+
+    def __init__(self, stream: IO[str]) -> None:
+        self._stream = stream
+
+    def write(self, text: str) -> int:
+        try:
+            return self._stream.write(text)
+        except UnicodeEncodeError:
+            encoding = getattr(self._stream, "encoding", None) or "ascii"
+            return self._stream.write(text.encode(encoding, errors="replace").decode(encoding))
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._stream, name)
+
+
+class _Console(Console):
+    """Rich console whose output never fails on a character that its stream cannot encode.
+
+    ``rich`` looks up its output stream on every write, for example the current ``sys.stdout``.
+    This console keeps that lookup and only wraps the stream it returns.
+    """
+
+    @property
+    def file(self) -> IO[str]:
+        return _ReplaceUnencodable(Console.file.__get__(self, type(self)))
+
+    @file.setter
+    def file(self, new_file: IO[str]) -> None:
+        Console.file.__set__(self, new_file)
+
+
+def console_symbol(symbol: str, fallback: str, console: Console | None = None) -> str:
+    """Return ``symbol`` if the console output can encode it, otherwise ``fallback``.
+
+    Parameters
+    ----------
+    symbol : str
+        Decorative text, such as an arrow.
+    fallback : str
+        Plain ASCII text to use when the output stream cannot encode ``symbol``.
+    console : Console = None
+        Console that prints the text. Defaults to the tidy3d logging console.
+    """
+    if console is None:
+        console = get_logging_console()
+    try:
+        symbol.encode(console.encoding)
+    except (UnicodeEncodeError, LookupError):
+        return fallback
+    return symbol
+
+
 def set_logging_console(stderr: bool = False) -> None:
     """Set stdout or stderr as console output
 
@@ -461,7 +522,7 @@ def set_logging_console(stderr: bool = False) -> None:
     else:
         previous_level = DEFAULT_LEVEL
     log.handlers["console"] = LogHandler(
-        Console(
+        _Console(
             stderr=stderr,
             width=CONSOLE_WIDTH,
             log_path=False,
@@ -518,7 +579,7 @@ def set_logging_file(
         return
 
     log.handlers["file"] = LogHandler(
-        Console(file=file, force_jupyter=False, log_path=log_path), level
+        _Console(file=file, force_jupyter=False, log_path=log_path), level
     )
 
 

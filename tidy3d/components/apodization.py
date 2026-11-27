@@ -60,7 +60,7 @@ class ApodizationSpec(Tidy3dBaseModel):
     @model_validator(mode="after")
     def end_greater_than_start(self) -> Self:
         """Ensure end is greater than or equal to start."""
-        from flexcompute.core._migration.em.apodization.validation import validate_end_order
+        from flexcompute.em.apodization.validation import validate_end_order
 
         from tidy3d.em.translate.components import _present
 
@@ -70,7 +70,7 @@ class ApodizationSpec(Tidy3dBaseModel):
     @model_validator(mode="after")
     def width_provided(self) -> Self:
         """Check that width is provided if either start or end apodization is requested."""
-        from flexcompute.core._migration.em.apodization.validation import validate_width
+        from flexcompute.em.apodization.validation import validate_width
 
         from tidy3d.em.translate.components import _present
 

@@ -6,8 +6,8 @@ from abc import ABC
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
-from flexcompute.core._migration.em.data.validation import validate_data_monitors_in_mesher
 from flexcompute.core.validation import raise_first_error
+from flexcompute.em.data.validation import validate_data_monitors_in_mesher
 from pydantic import Field, model_validator
 from xarray import DataArray as XrDataArray
 
@@ -73,6 +73,19 @@ def _auto_sel_kwargs_for_zero_size_dims(
     return {}
 
 
+def _sel_plane(field_data: Any, monitor: Any, simulation: Any, sel_kwargs: dict) -> Any:
+    """Slice tetrahedral ``field_data`` along a zero-size dimension, requiring a planar result."""
+    if isinstance(field_data, TetrahedralGridDataset):
+        auto_sel = _auto_sel_kwargs_for_zero_size_dims(monitor, simulation, sel_kwargs)
+        if auto_sel:
+            field_data = field_data.sel(**auto_sel)
+    if isinstance(field_data, TetrahedralGridDataset):
+        raise DataError(
+            "Must select a two-dimensional slice of unstructured dataset for plotting on a plane."
+        )
+    return field_data
+
+
 def _compute_monitor_axis_limits(
     monitor: Any,
     sim_bounds: tuple,
@@ -112,7 +125,7 @@ def _compute_monitor_axis_limits(
 
 
 class SteadyConvergenceData(Tidy3dBaseModel):
-    """Per-bias Newton convergence state for a steady-state charge sweep.
+    """Convergence record of each bias point of a DC sweep on the accelerated solver.
 
     Example
     -------
@@ -127,48 +140,67 @@ class SteadyConvergenceData(Tidy3dBaseModel):
     converged: SteadyVoltageDataArray | None = Field(
         default=None,
         title="Converged",
-        description="``True`` at biases where the Newton iteration met the configured "
-        "tolerance and ``False`` otherwise.",
+        description="``True`` at the bias points where the nonlinear iterations converged and "
+        "``False`` elsewhere. The Poisson and continuity residuals converge when they meet "
+        "``ChargeToleranceSpec.rel_tol``.",
     )
 
     n_iters: SteadyVoltageDataArray | None = Field(
         default=None,
-        title="Newton iterations",
-        description="Number of Newton iterations taken at each bias. At a non-converged "
-        "bias this equals the cap if ``max_iters`` was hit, or the count of attempted "
-        "steps before divergence.",
+        title="Nonlinear iterations",
+        description="Number of nonlinear iterations at each bias point. At a bias point that "
+        "did not converge it equals ``ChargeToleranceSpec.max_pseudo_steps`` when that limit "
+        "was reached, and is smaller when the iterations stopped earlier. With impact "
+        "ionization, or with a high-field mobility driven by the quasi-Fermi level gradient, "
+        "it can reach twice that limit.",
     )
 
     residual_history: ConvergenceHistoryDataArray | None = Field(
         default=None,
         title="Per-pseudo-step residual trace",
-        description="Per-bias trace of the absolute residual norm. Dimensions are "
-        "``(v, pseudo_step, component)``; ragged biases are NaN-padded along "
-        "``pseudo_step`` to the longest trace -- use ``n_iters`` for the unpadded "
-        "length per bias.",
+        description="Residual of each equation at each nonlinear iteration and bias point. "
+        "The ``'potential'``, ``'electrons'`` and ``'holes'`` components are on the scale of "
+        "``ChargeToleranceSpec.rel_tol``. Dimensions are "
+        "``(v, pseudo_step, component)``, where ``component`` is ``'potential'``, "
+        "``'electrons'``, ``'holes'`` and, when the analysis solves the lattice temperature, "
+        "``'temperature'``. Bias points with fewer iterations are padded with NaN, and "
+        "``n_iters`` gives the number of valid entries.",
     )
 
     cfl_history: CFLHistoryDataArray | None = Field(
         default=None,
         title="Per-pseudo-step CFL trace",
-        description="Per-bias trace of the CFL number in force at each Newton "
-        "iteration. Dimensions are ``(v, pseudo_step)``, NaN-padded along "
-        "``pseudo_step`` like ``residual_history`` so the two share that axis. "
-        "Read against ``residual_history`` at a bias that did not converge to see "
-        "whether the controller reached its lower bound "
-        "(``ChargeToleranceSpec.cfl_min``), reached its upper bound "
-        "(``ChargeToleranceSpec.cfl_number``), or was still adapting between them. "
-        "``None`` on results that predate this field.",
+        description="CFL number at each nonlinear iteration and bias point, between "
+        "``ChargeToleranceSpec.cfl_min`` and ``ChargeToleranceSpec.cfl_number``. Dimensions "
+        "are ``(v, pseudo_step)``, padded with NaN like ``residual_history``. Read it together "
+        "with ``residual_history`` at a bias point that did not converge, as described in "
+        ":ref:`charge-accelerated-solver`.",
     )
 
 
 class DeviceCharacteristics(Tidy3dBaseModel):
-    """Stores device characteristics. For example, in steady-state it stores
-    the steady DC capacitance (provided an array of voltages has been defined
-    in the simulation).
+    """Terminal characteristics of a charge simulation.
 
-    With ``symmetry`` on the simulation, the accelerated solver reports the whole device,
-    while the CPU solver reports the simulated portion.
+    Notes
+    -----
+    The DC fields are indexed by the bias ``v`` and the small-signal fields by the bias ``v``
+    and the frequency ``f``. Currents are positive into the device. In 2D simulations,
+    currents, capacitances and admittances are per micrometer of device depth, and resistances
+    are in Ω·μm.
+
+    The DC current-voltage data are those of the swept terminal, the terminal whose
+    :class:`.VoltageBC` or :class:`.CurrentBC` holds more than one value. For a current sweep,
+    ``v`` is the solved potential of that terminal. Without a sweep, the single bias point is
+    that of the first current-driven terminal in ``boundary_spec`` if there is one, otherwise
+    that of a terminal held at a nonzero voltage, and otherwise that of the first terminal.
+
+    With ``symmetry`` on the simulation, the accelerated solver reports the whole device and
+    the legacy solver the simulated part. The legacy solver
+    (``use_accelerated_solver=False``) fills ``steady_dc_current_voltage``, the two DC
+    capacitances, ``steady_dc_resistance_voltage`` and ``ac_current_voltage``, and leaves the
+    other fields ``None``. It also adds the 0 V point to the DC data of a sweep that does not
+    contain it, and runs the small-signal analysis at 0 V and at every bias point of the
+    sweep.
 
     Example
     -------
@@ -189,63 +221,69 @@ class DeviceCharacteristics(Tidy3dBaseModel):
     steady_dc_hole_capacitance: SteadyVoltageDataArray | None = Field(
         default=None,
         title="Steady DC hole capacitance",
-        description="Device steady DC capacitance data based on holes, :math:`dQ_p/dV` with "
-        ":math:`Q_p = q \\int p \\, dV`, plus the carriers bound on dopants "
-        ":math:`q \\int (N_A - N_A^-) \\, dV` where a medium sets "
-        "``acceptor_ionization``, as in :class:`.SteadyCapacitanceData`. If the total "
-        "semiconductor charge does not change with bias, as in a junction between two ohmic "
-        "contacts, it equals the electron capacitance. "
-        "Units: fF (3D) or fF/μm (2D). For 2D simulations, multiply by the device depth "
-        "to obtain the total capacitance.",
+        description="Hole capacitance of the device along the sweep, :math:`dQ_p/dV`, with "
+        ":math:`Q_p = q \\int p \\, dV` over all semiconductor regions, plus the holes bound "
+        "on acceptors :math:`q \\int (N_a - N_a^-) \\, dV` where a medium sets "
+        "``acceptor_ionization``. The derivative is taken as in "
+        ":class:`.SteadyCapacitanceData`, and needs a sweep of at least two bias points. If "
+        "the total semiconductor charge does not change with bias, as in a junction between "
+        "two ohmic contacts, it equals the electron capacitance. "
+        "The unit is fF, or fF/μm in 2D, where multiplying by the device depth gives the "
+        "capacitance of the device.",
         json_schema_extra={"units": "fF", "units_2d": "fF/um"},
     )
 
     steady_dc_electron_capacitance: SteadyVoltageDataArray | None = Field(
         default=None,
         title="Steady DC electron capacitance",
-        description="Device steady DC capacitance data based on electrons, :math:`dQ_n/dV` with "
-        ":math:`Q_n = q \\int n \\, dV`, plus the carriers bound on dopants "
-        ":math:`q \\int (N_D - N_D^+) \\, dV` where a medium sets "
-        "``donor_ionization``, as in :class:`.SteadyCapacitanceData`. If the total "
-        "semiconductor charge does not change with bias, as in a junction between two ohmic "
-        "contacts, it equals the hole capacitance. "
-        "Units: fF (3D) or fF/μm (2D). For 2D simulations, multiply by the device depth "
-        "to obtain the total capacitance.",
+        description="Electron capacitance of the device along the sweep, :math:`dQ_n/dV`, "
+        "with :math:`Q_n = q \\int n \\, dV` over all semiconductor regions, plus the "
+        "electrons bound on donors :math:`q \\int (N_d - N_d^+) \\, dV` where a medium sets "
+        "``donor_ionization``. The derivative is taken as in "
+        ":class:`.SteadyCapacitanceData`, and needs a sweep of at least two bias points. If "
+        "the total semiconductor charge does not change with bias, as in a junction between "
+        "two ohmic contacts, it equals the hole capacitance. "
+        "The unit is fF, or fF/μm in 2D, where multiplying by the device depth gives the "
+        "capacitance of the device.",
         json_schema_extra={"units": "fF", "units_2d": "fF/um"},
     )
 
     steady_dc_current_voltage: SteadyVoltageDataArray | None = Field(
         default=None,
         title="Steady DC current-voltage",
-        description="Device steady DC current-voltage relation for the device. "
-        "Units: A (3D) or A/μm (2D). For 2D simulations, multiply by the device depth "
-        "to obtain the total current.",
+        description="DC current through the swept terminal at each bias point, positive into "
+        "the device. It is NaN at a bias point where the solve failed, and ``None`` when the "
+        "solve failed at every bias point. On the accelerated solver a bias point that did "
+        "not converge keeps its current, so check ``dc_convergence.converged``. "
+        "The unit is A, or A/μm in 2D, where multiplying by the device depth gives the "
+        "current of the device.",
         json_schema_extra={"units": "A", "units_2d": "A/um"},
     )
 
     steady_dc_resistance_voltage: SteadyVoltageDataArray | None = Field(
         default=None,
         title="Small signal resistance",
-        description="Steady DC computation of the small signal resistance. This is computed "
-        "as the derivative of the current-voltage relation :math:`\\frac{\\Delta V}{\\Delta I}`, and the result "
-        "is given in Ohms. In 2D the resistance is given in :math:`\\Omega \\cdot \\mu\\text{m}`. "
-        "For 2D simulations, divide by the device depth (in μm) to obtain the resistance in Ω.",
+        description="Small-signal resistance :math:`|dV/dI|` along the sweep, from central "
+        "differences of ``steady_dc_current_voltage``, one-sided at the first and the last bias "
+        "point. It is ``None`` when the sweep holds a single bias point. It is NaN at a bias "
+        "point where the current is NaN and at the bias points next to it, and at a bias point "
+        "whose difference stencil spans no voltage step. The unit is Ω, or Ω·μm in 2D, where "
+        "dividing by the device depth gives the resistance of the device.",
         json_schema_extra={"units": "Ω", "units_2d": "Ω*um"},
     )
 
     ac_current_voltage: FreqVoltageDataArray | None = Field(
         default=None,
         title="Small-signal AC current-voltage",
-        description="Small-signal AC current as a function of DC bias voltage and frequency. "
-        "This complex-valued data :math:`\\tilde{I}(v, f)` is computed from small-signal analysis "
-        "and uses the passive terminal convention, with positive current flowing into the driven "
-        "contact. For the usual :math:`e^{j\\omega t}` convention, use "
-        ":math:`Y = \\tilde{I} / \\tilde{V}`, with :math:`\\tilde{V}` the ``amplitude`` of the "
-        ":class:`.SSACVoltageSource`, and :math:`C = \\operatorname{Im}(Y) / (2\\pi f)` to extract "
-        "admittance and capacitance, which the accelerated charge solver also returns as "
-        "``ac_admittance_voltage`` and ``ac_capacitance_voltage``. "
-        "Units: A (3D) or A/μm (2D). For 2D simulations, multiply by the device depth "
-        "(extrusion length) to obtain the total current.",
+        description="Complex small-signal current :math:`\\tilde{I}(v, f)` into the device at "
+        "the contact of the :class:`.SSACVoltageSource`, as a function of DC bias voltage "
+        "and frequency, with the :math:`e^{j\\omega t}` time convention. The admittance is "
+        ":math:`Y = \\tilde{I} / \\tilde{V}`, with :math:`\\tilde{V}` the ``amplitude`` of "
+        "the source, and the capacitance :math:`C = \\mathrm{Im}(Y) / (2\\pi f)`. The "
+        "accelerated solver also returns them as ``ac_admittance_voltage`` and "
+        "``ac_capacitance_voltage``. "
+        "The unit is A, or A/μm in 2D, where multiplying by the device depth gives the "
+        "current of the device.",
         json_schema_extra={"units": "A", "units_2d": "A/um"},
     )
 
@@ -257,21 +295,21 @@ class DeviceCharacteristics(Tidy3dBaseModel):
         "frequency :math:`f`, where :math:`\\tilde{I}` is ``ac_current_voltage`` and "
         ":math:`\\tilde{V}` the ``amplitude`` of the source. "
         "Every other voltage-driven contact is held at its DC voltage and every current-driven "
-        "contact is open to the small signal. Requires the accelerated charge solver. "
-        "Units: S (3D) or S/μm (2D). For 2D simulations, multiply by the device depth "
-        "(extrusion length) to obtain the total admittance.",
+        "contact is open to the small signal. It is not available on the legacy solver. "
+        "The unit is S, or S/μm in 2D, where multiplying by the device depth gives the "
+        "admittance of the device.",
         json_schema_extra={"units": "S", "units_2d": "S/um"},
     )
 
     ac_capacitance_voltage: FreqVoltageDataArray | None = Field(
         default=None,
         title="Small-signal AC capacitance-voltage",
-        description="Small-signal capacitance :math:`C = \\operatorname{Im}(Y) / (2\\pi f)` as a "
+        description="Small-signal capacitance :math:`C = \\mathrm{Im}(Y) / (2\\pi f)` as a "
         "function of DC bias voltage and frequency, where :math:`Y` is "
-        "``ac_admittance_voltage``. It is NaN at :math:`f = 0`. Requires the accelerated charge "
-        "solver. "
-        "Units: fF (3D) or fF/μm (2D). For 2D simulations, multiply by the device depth "
-        "to obtain the total capacitance.",
+        "``ac_admittance_voltage``. It is NaN at :math:`f = 0`. It is not available on the "
+        "legacy solver. "
+        "The unit is fF, or fF/μm in 2D, where multiplying by the device depth gives the "
+        "capacitance of the device.",
         json_schema_extra={"units": "fF", "units_2d": "fF/um"},
     )
 
@@ -281,29 +319,35 @@ class DeviceCharacteristics(Tidy3dBaseModel):
         description="Small-signal AC photocurrent as a function of DC bias voltage and frequency, "
         "returned by a small-signal analysis of a simulation with "
         ":class:`.DistributedGeneration`. Every :class:`.DistributedGeneration` is modulated "
-        "together, :math:`G \\rightarrow G \\, (1 + m e^{j\\omega t})`, and this complex-valued "
-        "data :math:`H(v, f)` is the current into the contact of the :class:`.SSACVoltageSource` "
-        "per unit modulation depth :math:`m`, with every voltage-driven contact held at its DC "
-        "voltage and every current-driven contact open to the small signal. It uses the "
-        "passive terminal convention of ``ac_current_voltage`` but does not scale with the "
-        "``amplitude`` of the :class:`.SSACVoltageSource`: the Norton equivalent of the device "
-        "at that contact is :math:`H` together with ``ac_admittance_voltage``. At low "
+        "together as :math:`G \\, (1 + m e^{j\\omega t})`, and this complex-valued data "
+        ":math:`H(v, f)` is the current into the device at the contact of the "
+        ":class:`.SSACVoltageSource` per unit modulation depth :math:`m`, with every "
+        "voltage-driven contact held at its DC voltage and every current-driven contact open "
+        "to the small signal. It does not scale with the ``amplitude`` of the "
+        ":class:`.SSACVoltageSource`. The Norton equivalent of the device at that contact is "
+        ":math:`H` together with ``ac_admittance_voltage``. At low "
         "frequency :math:`H` tends to the derivative of the DC current with respect to "
-        ":math:`m`, so :math:`|H|` normalized to its low-frequency value gives the bandwidth, "
-        "and :math:`H / P_0` is the responsivity for the mean optical power :math:`P_0` that "
-        "produces the generation. The lattice temperature is held at its DC value. Requires "
-        "the accelerated charge solver. "
-        "Units: A (3D) or A/μm (2D). For 2D simulations, multiply by the device depth "
-        "(extrusion length) to obtain the total current.",
+        ":math:`m`. It is not available on the legacy solver. "
+        "The unit is A, or A/μm in 2D, where multiplying by the device depth gives the "
+        "current of the device.",
         json_schema_extra={"units": "A", "units_2d": "A/um"},
+    )
+
+    ac_analysis_skipped: bool = Field(
+        default=False,
+        title="Small-signal analysis skipped",
+        description="True when the simulation requested a small-signal analysis and the "
+        "accelerated charge solver skipped it because its direct factorization did not fit in "
+        "the memory of the run. The ``ac_*`` fields are then ``None``, or hold only the bias "
+        "voltages solved before the skip.",
     )
 
     dc_convergence: SteadyConvergenceData | None = Field(
         default=None,
         title="Steady DC convergence state",
-        description="Per-bias Newton convergence state for the steady DC sweep. When "
-        "present, callers can mask the I-V/C-V curves by ``dc_convergence.converged`` "
-        "to drop biases where the solver did not converge.",
+        description="Convergence record of each bias point of the DC sweep. Mask the other "
+        "fields with ``dc_convergence.converged`` to drop the bias points that did not "
+        "converge. ``None`` on the legacy solver.",
     )
 
     @model_validator(mode="after")
@@ -425,18 +469,7 @@ class AbstractHeatChargeSimulationData(AbstractSimulationData, ABC):
         if len(sel_kwargs) > 0:
             field_data = field_data.sel(**sel_kwargs)
 
-        if isinstance(field_data, TetrahedralGridDataset):
-            auto_sel = _auto_sel_kwargs_for_zero_size_dims(
-                monitor_data.monitor, self.simulation, sel_kwargs
-            )
-            if auto_sel:
-                field_data = field_data.sel(**auto_sel)
-
-        if isinstance(field_data, TetrahedralGridDataset):
-            raise DataError(
-                "Must select a two-dimensional slice of unstructured dataset for plotting"
-                " on a plane."
-            )
+        field_data = _sel_plane(field_data, monitor_data.monitor, self.simulation, sel_kwargs)
 
         # compute parameters for structures plot
         axis = field_data.normal_axis
@@ -531,7 +564,8 @@ class HeatChargeSimulationData(AbstractHeatChargeSimulationData):
     device_characteristics: DeviceCharacteristics | None = Field(
         default=None,
         title="Device characteristics",
-        description="Data characterizing the device :class:`DeviceCharacteristics`.",
+        description="Terminal characteristics of a charge simulation, such as the "
+        "current-voltage and capacitance data. ``None`` for heat and conduction simulations.",
     )
 
     @model_validator(mode="after")
@@ -633,18 +667,7 @@ class HeatChargeSimulationData(AbstractHeatChargeSimulationData):
         if isinstance(field_data, UnstructuredGridDataset) and len(sel_kwargs) > 0:
             field_data = field_data.sel(**sel_kwargs)
 
-        if isinstance(field_data, TetrahedralGridDataset):
-            auto_sel = _auto_sel_kwargs_for_zero_size_dims(
-                monitor_data.monitor, self.simulation, sel_kwargs
-            )
-            if auto_sel:
-                field_data = field_data.sel(**auto_sel)
-
-        if isinstance(field_data, TetrahedralGridDataset):
-            raise DataError(
-                "Must select a two-dimensional slice of unstructured dataset for plotting"
-                " on a plane."
-            )
+        field_data = _sel_plane(field_data, monitor_data.monitor, self.simulation, sel_kwargs)
 
         if isinstance(field_data, TriangularGridDataset):
             field_data.plot(

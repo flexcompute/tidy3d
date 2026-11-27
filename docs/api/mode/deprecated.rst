@@ -4,7 +4,7 @@ Deprecated
 ----------
 
 .. deprecated::
-   ``tidy3d.plugins.mode.ModeSolver`` will be deprecated in a future version. Please use :class:`tidy3d.ModeSimulation` instead starting from version 2.11.0.
+   ``tidy3d.plugins.mode.ModeSolver`` and ``tidy3d.plugins.mode.web`` are deprecated and will be removed from the public API in Tidy3D 3.0. Please use :class:`tidy3d.ModeSimulation` instead, run with ``tidy3d.web.run``.
 
 .. autosummary::
    :toctree: ../_autosummary/

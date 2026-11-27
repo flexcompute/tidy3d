@@ -3,7 +3,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 import autograd.numpy as np
-from flexcompute.core._migration.em.numerical.raw import mode as mode_numerics
+from flexcompute.em.numerical.raw import mode as mode_numerics
 from pydantic import (
     Field,
     model_validator,
@@ -18,6 +18,7 @@ from tidy3d.components.data.data_array import (
     _TracedDataset,
 )
 from tidy3d.components.data.dataset import ModeSolverDataset
+from tidy3d.components.data.monitor_data._utils import _make_adjoint_sources_from_modal_amps
 from tidy3d.components.monitor import ModeMonitor
 from tidy3d.components.types import EpsSpecType
 from tidy3d.constants import C_0, fp_eps
@@ -26,18 +27,6 @@ from tidy3d.exceptions import (
     ValidationError,
 )
 from tidy3d.log import log
-
-if TYPE_CHECKING:
-    from numpy.typing import NDArray
-    from pandas import DataFrame
-
-    from tidy3d.compat import Self
-    from tidy3d.components.data.em_fields import EMField
-    from tidy3d.components.mode_spec import ModeSortSpec
-    from tidy3d.components.source.field import ModeSource
-    from tidy3d.components.types import BoundOptional, TrackFreq
-
-from tidy3d.components.data.monitor_data._utils import _make_adjoint_sources_from_modal_amps
 
 from .overlap import AbstractOverlapData
 
@@ -114,22 +103,7 @@ class ModeData(ModeSolverDataset, AbstractOverlapData):
         ``_discretize_inds_monitor`` when monitors extend past simulation
         boundaries.
         """
-        from tidy3d.components.mode.mode_solver import ModeSolver
-
-        if self.grid_expanded is None:
-            return None
-
-        normal_axis = self.monitor.normal_axis
-        bounds = ModeSolver._compute_solver_field_bounds(
-            grid=self.grid_expanded,
-            plane=self.monitor,
-            normal_axis=normal_axis,
-            symmetry=self.symmetry,
-            symmetry_center=self.symmetry_center or (0.0, 0.0, 0.0),
-        )
-        return self._clamp_grid_expanded_bounds(
-            bounds, self.grid_expanded, normal_axis, self.monitor.colocate
-        )
+        return self._plane_solver_field_bounds(self.monitor.normal_axis)
 
     @model_validator(mode="after")
     def eps_spec_match_mode_spec(self) -> Self:
@@ -284,13 +258,19 @@ class ModeData(ModeSolverDataset, AbstractOverlapData):
 
         # Rearrange modes using computed sorting values
 
-        # 1) Reorder using the shared implementation (creates a copy)
+        # 1) Reorder modes; an identity ordering may return self.
         data_reordered = self._apply_mode_reorder(sorting)
 
-        # 2) Apply phase shifts to field components in-place (data_reordered is already a copy)
-        for field in data_reordered.field_components.values():
-            phase_fact = np.exp(-1j * phase[None, None, None, :, :]).astype(field.data.dtype)
-            field.values *= phase_fact
+        # 2) Reuse owned reordered buffers; copy only fields sharing input storage.
+        fields_phased = {}
+        if np.any(phase):
+            for name, field in data_reordered.field_components.items():
+                phase_fact = np.exp(-1j * phase[None, None, None, :, :]).astype(field.data.dtype)
+                phased = field.data
+                if np.shares_memory(phased, self.field_components[name].data):
+                    phased = phased.copy()
+                phased *= phase_fact
+                fields_phased[name] = field.copy(deep=False, data=phased)
 
         # 3) Update mode_spec: prefer sort_spec.track_freq; clear deprecated track_freq
         mspec = data_reordered.monitor.mode_spec
@@ -300,7 +280,9 @@ class ModeData(ModeSolverDataset, AbstractOverlapData):
             mode_spec=mspec_updated, validate=False
         )
 
-        return data_reordered.updated_copy(monitor=monitor_updated, deep=False, validate=False)
+        return data_reordered.updated_copy(
+            **fields_phased, monitor=monitor_updated, deep=False, validate=False
+        )
 
     def _isel(self, **isel_kwargs: Any) -> Self:
         """Wraps ``xarray.DataArray.isel`` for all data fields that are defined over frequency and
@@ -723,55 +705,14 @@ class ModeData(ModeSolverDataset, AbstractOverlapData):
             permutation to apply to the mode_index for that frequency.
         """
         sort_inds_2d = np.asarray(sort_inds_2d, dtype=int)
-        num_freqs, num_modes = sort_inds_2d.shape
+        _, num_modes = sort_inds_2d.shape
 
         # Fast no-op
         identity = np.arange(num_modes)
         if np.all(sort_inds_2d == identity[None, :]):
             return self
 
-        modify_data = {}
-        new_mode_index_coord = identity
-
-        for key, data in self.data_arrs.items():
-            if "mode_index" not in data.dims or "f" not in data.dims:
-                continue
-
-            dims_orig = tuple(data.dims)
-            # Preserve coords (as numpy)
-            coords_out = {
-                k: (v.values if hasattr(v, "values") else np.asarray(v))
-                for k, v in data.coords.items()
-            }
-            f_axis = data.get_axis_num("f")
-            m_axis = data.get_axis_num("mode_index")
-
-            # Move axes directly to (f, ..., mode)
-            src_order = (
-                [f_axis] + [ax for ax in range(data.ndim) if ax not in (f_axis, m_axis)] + [m_axis]
-            )
-            arr = np.moveaxis(data.data, src_order, range(data.ndim))
-            nf, nm = arr.shape[0], arr.shape[-1]
-            if nf != num_freqs or nm != num_modes:
-                raise DataError(
-                    "sort_inds_2d shape does not match array shape in _apply_mode_reorder."
-                )
-
-            # Apply sorting
-            arr2 = arr.reshape(nf, -1, nm)  # (nf, Nlead, nm)
-            inds = sort_inds_2d[:, None, :]  # (nf, 1, nm)
-            arr2_sorted = np.take_along_axis(arr2, inds, axis=2)
-            arr_sorted = arr2_sorted.reshape(arr.shape)
-
-            # Move axes back to original order
-            arr_sorted = np.moveaxis(arr_sorted, range(data.ndim), src_order)
-
-            # Update coords: keep f, reset mode_index to 0..num_modes-1
-            coords_out["mode_index"] = new_mode_index_coord
-            coords_out["f"] = data.coords["f"].values
-
-            modify_data[key] = DataArray(arr_sorted, coords=coords_out, dims=dims_orig)
-
+        modify_data = self._take_modes(sort_inds_2d, num_modes)
         return self.updated_copy(**modify_data, deep=False)
 
     def _apply_mode_subset(self, subset_inds_2d: np.ndarray) -> ModeSolverData:
@@ -795,50 +736,62 @@ class ModeData(ModeSolverDataset, AbstractOverlapData):
                 "subset_inds_2d must be a 2D array of shape (num_freqs, num_modes_keep)."
             )
 
-        num_freqs, num_keep = subset_inds_2d.shape
+        _, num_keep = subset_inds_2d.shape
         if num_keep == 0:
             raise DataError("Cannot create a mode subset with zero modes.")
 
         num_modes_full = self.n_eff["mode_index"].size
 
+        modify_data = self._take_modes(subset_inds_2d, num_modes_full)
+        return self.updated_copy(**modify_data, deep=False)
+
+    def _take_modes(self, inds_2d: NDArray, num_modes: int) -> dict[str, DataArray]:
+        """Take ``inds_2d`` (shape ``(num_freqs, num_out)``) along ``mode_index`` per frequency
+        in every array with ``f`` and ``mode_index``, resetting ``mode_index`` to 0..num_out-1."""
+        num_freqs, num_out = inds_2d.shape
+        new_mode_index_coord = np.arange(num_out)
         modify_data = {}
-        new_mode_index_coord = np.arange(num_keep)
 
         for key, data in self.data_arrs.items():
             if "mode_index" not in data.dims or "f" not in data.dims:
                 continue
 
             dims_orig = tuple(data.dims)
+            # Preserve coords (as numpy)
             coords_out = {
                 k: (v.values if hasattr(v, "values") else np.asarray(v))
                 for k, v in data.coords.items()
             }
-
             f_axis = data.get_axis_num("f")
             m_axis = data.get_axis_num("mode_index")
+
+            # Move axes directly to (f, ..., mode)
             src_order = (
                 [f_axis] + [ax for ax in range(data.ndim) if ax not in (f_axis, m_axis)] + [m_axis]
             )
-
             arr = np.moveaxis(data.data, src_order, range(data.ndim))
             nf, nm = arr.shape[0], arr.shape[-1]
-            if nf != num_freqs or nm != num_modes_full:
+            if nf != num_freqs or nm != num_modes:
                 raise DataError(
-                    "subset_inds_2d shape does not match array shape in _apply_mode_subset."
+                    f"Mode index array shape {inds_2d.shape} does not match '{key}', which has "
+                    f"{nf} frequencies and {nm} modes (expected {num_freqs} and {num_modes})."
                 )
 
-            arr2 = arr.reshape(nf, -1, nm)
-            inds = subset_inds_2d[:, None, :]
-            arr2_subset = np.take_along_axis(arr2, inds, axis=2)
-            arr_subset = arr2_subset.reshape((*arr.shape[:-1], num_keep))
-            arr_subset = np.moveaxis(arr_subset, range(data.ndim), src_order)
+            arr2 = arr.reshape(nf, -1, nm)  # (nf, Nlead, nm)
+            inds = inds_2d[:, None, :]  # (nf, 1, num_out)
+            arr_out = np.take_along_axis(arr2, inds, axis=2).reshape((*arr.shape[:-1], num_out))
+
+            # Move axes back to original order
+            arr_out = np.moveaxis(arr_out, range(data.ndim), src_order)
 
             coords_out["mode_index"] = new_mode_index_coord
             coords_out["f"] = data.coords["f"].values
 
-            modify_data[key] = DataArray(arr_subset, coords=coords_out, dims=dims_orig)
+            modify_data[key] = DataArray(
+                arr_out, coords=coords_out, dims=dims_orig, attrs=data.attrs
+            )
 
-        return self.updated_copy(**modify_data, deep=False)
+        return modify_data
 
     def sort_modes(
         self, sort_spec: ModeSortSpec | None = None, track_freq: TrackFreq | None = None

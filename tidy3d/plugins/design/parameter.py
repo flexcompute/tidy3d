@@ -10,6 +10,7 @@ from pydantic import Field, PositiveInt, field_validator
 
 from tidy3d._runtime import always_validate
 from tidy3d.components.base import Tidy3dBaseModel
+from tidy3d.log import log
 
 if TYPE_CHECKING:
     from numpy.typing import NDArray
@@ -153,9 +154,21 @@ class ParameterInt(ParameterNumeric):
     @classmethod
     @always_validate
     def _span_is_int(cls, val: tuple[float | int, float | int]) -> tuple[int, int]:
-        """Make sure the span contains ints."""
-        low, high = val
-        return int(low), int(high)
+        """Convert integer endpoints and reject empty integer spans."""
+        low, high = (int(value) for value in val)
+        if low >= high:
+            raise ValueError(
+                "'ParameterInt.span' min must be less than max because max is exclusive. "
+                "For a single integer n, use span=(n, n + 1)."
+            )
+        if high == low + 1:
+            log.warning(
+                f"'ParameterInt.span={low, high}' contains only the integer {low} because the "
+                "upper bound is exclusive. Sampling this span keeps the parameter fixed. "
+                "Confirm this is intended, or increase the upper bound to allow more integer values.",
+                log_once=True,
+            )
+        return low, high
 
     def sample_random(self, num_samples: int) -> list[int]:
         """Sample this design variable randomly 'num_samples' times."""
@@ -205,7 +218,8 @@ class ParameterAny(Parameter):
 
     def sample_random(self, num_samples: int) -> list[Any]:
         """Sample this design variable randomly 'num_samples' times."""
-        return np.random.choice(self.allowed_values, size=num_samples).tolist()
+        indices = np.random.choice(len(self.allowed_values), size=num_samples)
+        return [self.allowed_values[index] for index in indices]
 
     def _sample_grid(self) -> list[Any]:
         """Sample this design variable uniformly, ie just take all allowed values."""
@@ -215,7 +229,7 @@ class ParameterAny(Parameter):
         """Select values given a set of points between 0, 1."""
         pts_continuous = pts_01 * len(self.allowed_values)
         indices = np.floor(pts_continuous).astype(int)
-        return np.array(self.allowed_values)[indices].tolist()
+        return [self.allowed_values[index] for index in indices]
 
     def sample_first(self) -> Any:
         """Output the first allowed sample."""

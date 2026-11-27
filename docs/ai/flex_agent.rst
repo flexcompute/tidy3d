@@ -150,7 +150,7 @@ Instead of vague requests like "fix all errors," provide targeted information:
 
 - *"Fix the boundary condition warning for structure[0]"*
 - *"Resolve the mesh refinement issue near the waveguide core"*
-- *"Clear the validation error related to ModeSolver plane"*
+- *"Clear the validation error related to ModeSimulation plane"*
 
 Understand Before Proceeding
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -201,7 +201,7 @@ Get help diagnosing and fixing simulation issues:
 
 - *"Fix the warning related to 'structures[0]' extending exactly to simulation edges"*
 - *"Fix the code to avoid the warning related to Bloch vector"*
-- *"Clear the validation error related to ModeSolver plane"*
+- *"Clear the validation error related to ModeSimulation plane"*
 - *"Why is my simulation diverging, and how do I fix it?"*
 - *"Help me resolve the boundary condition warning for my periodic structure"*
 

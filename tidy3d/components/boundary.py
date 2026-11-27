@@ -6,7 +6,7 @@ from abc import ABC
 from typing import TYPE_CHECKING, Annotated, Any
 
 import numpy as np
-from flexcompute.core._migration.em.boundary.validation import validate_edges
+from flexcompute.em.boundary.validation import validate_edges
 from pydantic import (
     Field,
     NonNegativeFloat,
@@ -17,7 +17,7 @@ from pydantic import (
 )
 
 from tidy3d._runtime import always_validate
-from tidy3d.components.validators import _assert_min_freq, assert_plane
+from tidy3d.components.validators import _assert_min_freq
 from tidy3d.components.viz import ARROW_ALPHA, ARROW_COLOR_ABSORBER, plot_params_absorber
 from tidy3d.constants import C_0, CONDUCTIVITY, EPSILON_0, HERTZ, MU_0, PML_SIGMA
 from tidy3d.exceptions import DataError, SetupError
@@ -469,8 +469,6 @@ class InternalAbsorber(Box):
         description="Boundary specification for defining effective propagation index in the one-way wave equation.",
         discriminator=TYPE_TAG_STR,
     )
-
-    _plane_validator = assert_plane()
 
     @cached_property
     def _dir_vector(self) -> tuple[float, float, float]:

@@ -36,8 +36,8 @@ import xarray as xr
 import yaml
 from autograd.numpy.numpy_boxes import ArrayBox
 from autograd.tracer import isbox
-from flexcompute.core._migration.em.conversion.base import coerce_numpy_scalars
 from flexcompute.data.arrays.base import array_role
+from flexcompute.em.conversion.base import coerce_numpy_scalars
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, field_validator, model_validator
 from pydantic import (
     ValidationError as PydanticValidationError,
@@ -491,7 +491,10 @@ class Tidy3dBaseModel(BaseModel):
         # add docstring once pydantic is done constructing the class
         if _DOCSTRING_RAW_ATTR not in cls.__dict__:
             setattr(cls, _DOCSTRING_RAW_ATTR, cls.__doc__ or "")
-        cls.__doc__ = cls.generate_docstring()  # pyrefly: ignore[implicitly-defined-attribute]
+        # build the docstring's default values without check validators, which would otherwise
+        # run (and import what they need) when the class is defined
+        with fast_validation():
+            cls.__doc__ = cls.generate_docstring()  # pyrefly: ignore[implicitly-defined-attribute]
 
     @classmethod
     def model_rebuild(
@@ -510,7 +513,10 @@ class Tidy3dBaseModel(BaseModel):
         )
         if _DOCSTRING_RAW_ATTR not in cls.__dict__:
             setattr(cls, _DOCSTRING_RAW_ATTR, cls.__doc__ or "")
-        cls.__doc__ = cls.generate_docstring()  # pyrefly: ignore[implicitly-defined-attribute]
+        # build the docstring's default values without check validators, which would otherwise
+        # run (and import what they need) when the class is defined
+        with fast_validation():
+            cls.__doc__ = cls.generate_docstring()  # pyrefly: ignore[implicitly-defined-attribute]
         return rebuilt
 
     @model_validator(mode="wrap")
@@ -864,6 +870,14 @@ class Tidy3dBaseModel(BaseModel):
                 processed[field_name] = value
 
         return processed
+
+    def model_copy(self, *, update: Mapping[str, Any] | None = None, deep: bool = False) -> Self:
+        """Copy without validation, clearing derived caches when fields are updated."""
+        copied = super().model_copy(update=update, deep=deep)
+        if update:
+            copied._cached_properties = {}
+            copied._has_tracers = None
+        return copied
 
     def copy(
         self,
@@ -1356,7 +1370,7 @@ class Tidy3dBaseModel(BaseModel):
         -------
         >>> simulation.to_json(fname='folder/sim.json') # doctest: +SKIP
         """
-        export_model = self.to_static()
+        export_model, _ = self._static_export_model()
         json_string = export_model.model_dump_json(indent=INDENT_JSON_FILE)
         self._warn_if_contains_data(json_string)
         path = Path(fname)
@@ -1421,7 +1435,7 @@ class Tidy3dBaseModel(BaseModel):
         -------
         >>> simulation.to_yaml(fname='folder/sim.yaml') # doctest: +SKIP
         """
-        export_model = self.to_static()
+        export_model, _ = self._static_export_model()
         # We intentionally round-trip through JSON to preserve the exact JSON-mode serialization
         # behavior in YAML output (notably `ser_json_inf_nan="strings"` for Infinity/-Infinity/NaN).
         json_string = export_model.model_dump_json()
@@ -1688,13 +1702,7 @@ class Tidy3dBaseModel(BaseModel):
         >>> simulation.to_hdf5(fname='folder/sim.hdf5') # doctest: +SKIP
         """
 
-        export_model = self.to_static()
-        traced_keys_payload = export_model.attrs.get(TRACED_FIELD_KEYS_ATTR)
-
-        if traced_keys_payload is None:
-            traced_keys_payload = self.attrs.get(TRACED_FIELD_KEYS_ATTR)
-        if traced_keys_payload is None:
-            traced_keys_payload = self._serialized_traced_field_keys()
+        export_model, traced_keys_payload = self._static_export_model()
         path = Path(fname) if isinstance(fname, PathLike) else fname
         with h5py.File(path, "w") as f_handle:
             json_str = export_model.model_dump_json()
@@ -2076,6 +2084,10 @@ class Tidy3dBaseModel(BaseModel):
 
         # get dictionary of all traced fields
         field_mapping = self._strip_traced_fields()
+        return self._static_copy(field_mapping)
+
+    def _static_copy(self, field_mapping: AutogradFieldMap) -> Self:
+        """Convert already extracted traced fields without scanning the model again."""
 
         # shortcut to just return self if no tracers found, for performance
         if not field_mapping:
@@ -2089,6 +2101,69 @@ class Tidy3dBaseModel(BaseModel):
         static_self = self._insert_traced_fields(field_mapping_static)
         static_self._has_tracers = False
         return static_self
+
+    def _static_export_model(self) -> tuple[Self, str | None]:
+        """Return a static export copy and its serialized differentiation keys.
+
+        Live fields take precedence over saved keys. Saved model paths must still resolve;
+        numerical-structure keys identify external parameters and are preserved separately.
+        """
+        field_mapping = self._strip_traced_fields()
+        payload = self._serialized_traced_field_keys(field_mapping)
+        export_model = self._static_copy(field_mapping)
+        saved_payload = self.attrs.get(TRACED_FIELD_KEYS_ATTR)
+        if payload is None and saved_payload is not None:
+            # TODO: remove this deferred import once TracerKeys is decoupled from Tidy3dBaseModel.
+            from tidy3d.components.autograd.field_map import TracerKeys
+
+            try:
+                saved_keys = TracerKeys.model_validate_json(saved_payload)
+            except ValueError:
+                saved_keys = TracerKeys(keys=())
+
+            def path_exists(path: tuple[Any, ...]) -> bool:
+                if (
+                    len(path) == 3
+                    and path[0] == "numerical"
+                    and all(type(index) is int and index >= 0 for index in path[1:])
+                ):
+                    return True
+                current: Any = export_model
+                for key in path:
+                    if isinstance(current, BaseModel):
+                        if not isinstance(key, str) or key not in type(current).model_fields:
+                            return False
+                        current = getattr(current, key)
+                    elif isinstance(current, dict):
+                        try:
+                            current = current[key]
+                        except (KeyError, TypeError):
+                            return False
+                    elif (
+                        isinstance(current, (list, tuple))
+                        and type(key) is int
+                        and 0 <= key < len(current)
+                    ):
+                        current = current[key]
+                    else:
+                        return False
+                return bool(path)
+
+            valid_keys = tuple(path for path in saved_keys.keys if path_exists(path))
+            if valid_keys:
+                payload = (
+                    saved_payload
+                    if valid_keys == saved_keys.keys
+                    else TracerKeys(keys=valid_keys).model_dump_json()
+                )
+
+        if payload != saved_payload:
+            attrs = dict(export_model.attrs)
+            attrs.pop(TRACED_FIELD_KEYS_ATTR, None)
+            if payload is not None:
+                attrs[TRACED_FIELD_KEYS_ATTR] = payload
+            export_model = export_model.copy(deep=False, validate=False, update={"attrs": attrs})
+        return export_model, payload
 
     @classmethod
     def generate_docstring(

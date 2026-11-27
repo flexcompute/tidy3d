@@ -19,7 +19,7 @@ from tidy3d.components.microwave.source import LumpedVoltageSource
 from tidy3d.components.thin_lens import validate_thin_lens_adjoint_setup
 from tidy3d.config import config
 from tidy3d.exceptions import AdjointError, DataError
-from tidy3d.web.api import asynchronous, webapi
+from tidy3d.web.api import asynchronous, local_backend, webapi
 from tidy3d.web.api.asynchronous import DEFAULT_DATA_DIR
 from tidy3d.web.api.run_options import log_deprecated_run_args
 from tidy3d.web.api.tidy3d_stub import Tidy3dStub
@@ -66,6 +66,9 @@ asynchronous_webapi = asynchronous
 
 
 def _resolve_local_gradient(value: bool | None) -> bool:
+    # a local backend has no server to compute gradients on
+    if local_backend.is_local():
+        return True
     if value is not None:
         return value
 
@@ -1515,7 +1518,9 @@ def _run(
         **run_kwargs,
     )
 
-    return postprocess_run(traced_fields_data=traced_fields_data, context=context)
+    return postprocess_run(
+        traced_fields_data=traced_fields_data, context=context, grid_spec=sim_original.grid_spec
+    )
 
 
 def _run_async(
@@ -1585,7 +1590,11 @@ def _run_async(
     for task_name in traced_fields_sim_dict.keys():
         traced_fields_data = traced_fields_data_dict[task_name]
         context = contexts[task_name]
-        sim_data = postprocess_run(traced_fields_data=traced_fields_data, context=context)
+        sim_data = postprocess_run(
+            traced_fields_data=traced_fields_data,
+            context=context,
+            grid_spec=sims_original[task_name].grid_spec,
+        )
         sim_data_dict[task_name] = sim_data
 
     return sim_data_dict
@@ -1653,13 +1662,18 @@ def setup_run(
 
 
 def postprocess_run(
-    traced_fields_data: AutogradFieldMap, context: AutogradContext
+    traced_fields_data: AutogradFieldMap, context: AutogradContext, grid_spec: td.GridSpec
 ) -> td.SimulationData:
-    """Process the return from ``_run_primitive`` into ``SimulationData`` for user."""
-    # grab the user's 'SimulationData' and return with the autograd-tracers inserted
-    sim_data_original = context.simulation_data_original
+    """Process the return from ``_run_primitive`` into ``SimulationData`` for user.
 
-    return sim_data_original._insert_traced_fields(traced_fields_data)
+    The forward ran on a pinned grid (``DerivativeRun.stage_forward``). The user's data gets their
+    own ``grid_spec`` back, so reusing ``sim_data.simulation`` still meshes as they set it up; the
+    context keeps the pinned copy, which the adjoint and the result cache read.
+    """
+    # grab the user's 'SimulationData' and return with the autograd-tracers inserted
+    sim_data = context.simulation_data_original._insert_traced_fields(traced_fields_data)
+    simulation = sim_data.simulation.updated_copy(grid_spec=grid_spec, deep=False)
+    return sim_data.updated_copy(simulation=simulation, deep=False)
 
 
 """ Autograd-traced Primitive for FWD pass ``run`` functions """
@@ -1849,7 +1863,7 @@ def parse_run_kwargs(**run_kwargs: Any) -> dict[str, Any]:
 
 def _run_tidy3d(
     simulation: td.Simulation, task_name: str, **run_kwargs: Any
-) -> tuple[td.SimulationData, str]:
+) -> tuple[td.SimulationData, str | None]:
     """Run a simulation via engine wrapper (delegated)."""
     return hooks._run_tidy3d(simulation=simulation, task_name=task_name, **run_kwargs)
 

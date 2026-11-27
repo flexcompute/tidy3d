@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 import shapely
-from flexcompute.core._migration.em.numerical.raw import grid as grid_numerics
+from flexcompute.em.numerical.raw import grid as grid_numerics
 
 from tidy3d.components.geometry.base import Box, ClipOperation, Geometry, GeometryGroup
 from tidy3d.components.geometry.float_utils import increment_float

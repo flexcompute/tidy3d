@@ -39,8 +39,8 @@ from tidy3d.components.workflow import Workflow
 from tidy3d.config import config
 from tidy3d.exceptions import DataError, ValidationError
 from tidy3d.exceptions import WebError as Tidy3dWebError
-from tidy3d.log import get_logging_console, log
-from tidy3d.web.api import task_api
+from tidy3d.log import console_symbol, get_logging_console, log
+from tidy3d.web.api import local_backend, task_api
 from tidy3d.web.api.container_types import BatchInput, BatchTaskTree
 from tidy3d.web.api.container_utils import (
     flatten_task_container,
@@ -213,6 +213,7 @@ class WebContainer(Tidy3dBaseModel, ABC):
     @staticmethod
     def _check_folder(folder_name: str) -> None:
         """Ensure the folder exists in the configured workspace."""
+        local_backend.reject_server_request(f"creating folder '{folder_name}'")
         Folder.get(folder_name, create=True)
 
 
@@ -487,6 +488,14 @@ class Job(WebContainer):
         if error is not None:
             message, location = error
             self._raise_validation_error_at_loc(message, "simulation", *location)
+
+    def _local_operation(self) -> WorkflowOperationType:
+        """The operation a local run executes: the resolved workflow's only step."""
+        if self.is_multi_step:
+            local_backend.reject_server_request(
+                f"running the {len(self.steps)}-step workflow of '{self.task_name}'"
+            )
+        return self.steps[0].operation
 
     @property
     def steps(self) -> tuple[Step, ...]:
@@ -1468,6 +1477,12 @@ class Job(WebContainer):
         """
         if path is not None:
             self._check_path_dir(path=path)
+
+        if local_backend.is_local():
+            path = Path(path) if path is not None else self._default_output_path()
+            local_backend.run_local(self._local_operation(), path, task_name=self.task_name)
+            # with no task id this loads the file the way the server path loads cached data
+            return task_api.load(task_id=None, path=path, verbose=False, lazy=self.lazy)
 
         if self.is_multi_step:
             self._refresh_cache_only_completed_steps()
@@ -2574,6 +2589,35 @@ class Batch(WebContainer):
             or _is_flat_batch_simulation_sequence(self.simulations)
         )
 
+    @property
+    def _result_task_tree(self) -> BatchTaskTree | None:
+        """Task tree that ``BatchData`` uses to expose the submitted container shape."""
+        if self.task_tree is not None:
+            return self.task_tree
+        return self._simulation_task_tree if self._has_nested_simulation_container else None
+
+    def _run_local(self, path_dir: PathLike) -> BatchData:
+        """Run the simulations one after another on this machine; see ``local_backend``."""
+        simulations = {name: job._local_operation() for name, job in self.jobs.items()}
+        # refuse simulations that would fail, and runner settings, before anything runs
+        for simulation in simulations.values():
+            local_backend.check(simulation)
+        self._check_path_dir(path_dir)
+        task_paths = {}
+        for task_name, simulation in simulations.items():
+            # unique names, like server task ids, so earlier BatchData keep their own files
+            path = str(self._job_data_path(f"local-{uuid.uuid4().hex}", path_dir))
+            local_backend.run_local(simulation, path, task_name=task_name)
+            task_paths[task_name] = path
+        return BatchData(
+            task_paths=task_paths,
+            task_ids=dict.fromkeys(task_paths),
+            verbose=self.verbose,
+            lazy=self.lazy,
+            is_downloaded=True,
+            task_tree=self._result_task_tree,
+        )
+
     def _workflow_batch_runner(self) -> UniformMultiStepBatchRunner:
         """Return the helper that orchestrates supported multi-step workflow batches."""
         return UniformMultiStepBatchRunner(self)
@@ -2712,6 +2756,9 @@ class Batch(WebContainer):
 
         Nested mapping containers must use string keys.
         """
+        if local_backend.is_local():
+            return self._run_local(path_dir)
+
         multi_step_jobs = {
             task_name: job for task_name, job in self.jobs.items() if job.is_multi_step
         }
@@ -3582,6 +3629,8 @@ class Batch(WebContainer):
                 return False
             return _get_status(task_name, job) not in END_STATES
 
+        status_arrow = console_symbol("→", "->")
+
         def pbar_description(
             task_name: str, status: str, max_name_length: int, status_width: int
         ) -> str:
@@ -3590,15 +3639,15 @@ class Batch(WebContainer):
             task_part = f"{task_name:<{max_name_length}}"
 
             if status in ERROR_STATES:
-                status_part = f"→ [red]{status:<{status_width}}"
+                status_part = f"{status_arrow} [red]{status:<{status_width}}"
             elif status in COMPLETED_STATES:
-                status_part = f"→ [green]{status:<{status_width}}"
+                status_part = f"{status_arrow} [green]{status:<{status_width}}"
             elif status in (PRE_ERROR_STATES | DRAFT_STATES | QUEUED_STATES):
-                status_part = f"→ [yellow]{status:<{status_width}}"
+                status_part = f"{status_arrow} [yellow]{status:<{status_width}}"
             elif status in RUNNING_STATES:
-                status_part = f"→ [blue]{status:<{status_width}}"
+                status_part = f"{status_arrow} [blue]{status:<{status_width}}"
             else:
-                status_part = f"→ {status:<{status_width}}"
+                status_part = f"{status_arrow} {status:<{status_width}}"
             return f"{task_part} {status_part}"
 
         max_task_name = max(len(task_name) for task_name in jobs.keys())
@@ -4264,13 +4313,7 @@ class Batch(WebContainer):
             cached_tasks=loaded_from_cache,
             lazy=self.lazy,
             is_downloaded=True,
-            task_tree=(
-                self.task_tree
-                if self.task_tree is not None
-                else self._simulation_task_tree
-                if self._has_nested_simulation_container
-                else None
-            ),
+            task_tree=self._result_task_tree,
         )
         data._unavailable_tasks = unavailable_tasks
         cache_simulations = {}

@@ -7,8 +7,8 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import xarray as xr
-from flexcompute.core._migration.em.derivatives import recorded_bytes
-from flexcompute.core._migration.em.derivatives.execute import frequency_chunk_size
+from flexcompute.em.derivatives import recorded_bytes
+from flexcompute.em.derivatives.execute import frequency_chunk_size
 
 import tidy3d as td
 from tidy3d.components.autograd import get_static
@@ -646,8 +646,8 @@ def _process_callback_gradients(
             bounds_intersect=bounds_intersect,
             simulation_bounds=sim_data_orig.simulation.bounds,
             is_medium_pec=structure.medium.is_pec,
-            background_medium_is_pec=structure.background_medium
-            and structure.background_medium.is_pec,
+            background_medium_is_pec=structure._background_medium
+            and structure._background_medium.is_pec,
             clipped_geometry=clipped_geometry,
             **_sampling_resolution_fields(sampling_resolution),
         )

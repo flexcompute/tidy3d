@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Literal
 
 import autograd.numpy as np
-from flexcompute.core._migration.em.material.medium.limits import LOSSY_METAL_SCALED_REAL_PART
+from flexcompute.em.material.medium.limits import LOSSY_METAL_SCALED_REAL_PART
 from pydantic import (
     Field,
     PositiveFloat,

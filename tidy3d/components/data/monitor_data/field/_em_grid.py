@@ -22,7 +22,7 @@ if TYPE_CHECKING:
     from tidy3d.components.data.monitor_data._types import GRID_CORRECTION_TYPE, Coords1D
     from tidy3d.components.data.monitor_data.field.electromagnetic import ElectromagneticFieldData
     from tidy3d.components.grid.grid import Grid
-    from tidy3d.components.types import BoundOptional
+    from tidy3d.components.types import Axis, BoundOptional
 
 
 def _expanded_grid_field_coords(self: ElectromagneticFieldData, field_name: str) -> Coords:
@@ -184,6 +184,27 @@ def _clamp_grid_expanded_bounds(
         ):
             rmin[ax] = grid_bounds[ax][1]
     return (tuple(rmin), tuple(rmax))
+
+
+def _plane_solver_field_bounds(self: ElectromagneticFieldData, normal_axis: Axis) -> BoundOptional:
+    """Solver field bounds of planar field data normal to ``normal_axis``, clamped to its grid.
+
+    Returns ``None`` when the data carries no ``grid_expanded``.
+    """
+    if self.grid_expanded is None:
+        return None
+    from tidy3d.components.mode.mode_solver import ModeSolver
+
+    bounds = ModeSolver._compute_solver_field_bounds(
+        grid=self.grid_expanded,
+        plane=self.monitor,
+        normal_axis=normal_axis,
+        symmetry=self.symmetry,
+        symmetry_center=self.symmetry_center or (0.0, 0.0, 0.0),
+    )
+    return self._clamp_grid_expanded_bounds(
+        bounds, self.grid_expanded, normal_axis, self.monitor.colocate
+    )
 
 
 @property

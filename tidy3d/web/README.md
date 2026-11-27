@@ -91,8 +91,8 @@ The configured directory value is expanded, resolved, and created before it is v
 
 On the next `resolve_local_cache()` call, Tidy3D compares the previous root with the new configured root:
 
-- if they differ, it tries to move the old cache directory to the new location;
-- if that move fails, it logs a warning and removes the old cache directory;
+- if they differ, it renames the old cache directory to the new location, or merges it into the new directory when that already holds entries and then rebuilds the cache stats;
+- if that fails, it logs a warning and keeps the old cache directory;
 - after that, it constructs a new `LocalCache` instance pointed at the new root.
 
 If the directory is changed before the cache is first resolved, Tidy3D simply starts with the new location.
@@ -223,7 +223,7 @@ When a workflow is not found in the local cache and Tidy3D downloads fresh resul
 
 This makes the first network-backed run populate the cache for later reuse.
 
-One special case is `ModeSolver`: generic `web.load(...)` does not have enough information to reconstruct the originating simulation for hashing, so `Job.load()` and `Batch.load()` call a dedicated helper (`_store_mode_solver_in_cache`) after the data object has been loaded.
+One special case is `ModeSolver`: generic `web.load(...)` does not have enough information to reconstruct the originating simulation for hashing, so `Job.load()` and `Batch.load()` call a dedicated helper (`_store_mode_solver_in_cache`) after the data object has been loaded. A `ModeSimulation` is stored and looked up under the unreduced simulation.
 
 Component modelers also participate in the cache. For `MODAL_CM` and `TERMINAL_CM`, `store_result(...)` hashes `stub_data.modeler` when `stub_data.simulation` is absent.
 

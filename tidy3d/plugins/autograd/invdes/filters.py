@@ -5,7 +5,7 @@ from functools import lru_cache, partial
 from typing import TYPE_CHECKING, Annotated, Any
 
 import numpy as np
-from flexcompute.core._migration.em.numerical.raw.spatial import squeezed_kernel_size
+from flexcompute.em.numerical.raw.spatial import squeezed_kernel_size
 from pydantic import Field, PositiveInt
 
 import tidy3d as td

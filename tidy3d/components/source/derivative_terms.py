@@ -12,14 +12,14 @@ from functools import partial
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
-from flexcompute.core._migration.em.derivatives import (
+from flexcompute.em.derivatives import (
     Key,
     SourceProfile,
     SourcePullback,
     SourcePullbackKernel,
     SumFrequencies,
 )
-from flexcompute.core._migration.em.numerical.raw.source_normalization import (
+from flexcompute.em.numerical.raw.source_normalization import (
     normalized_source_spectrum,
 )
 

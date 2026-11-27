@@ -5,11 +5,12 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 from tidy3d.components.structure import Structure
+from tidy3d.em.translate.grid import at_core, core_arguments
 
 if TYPE_CHECKING:
+    from flexcompute.em.grid.constants import CornersAndConvexity
     from pydantic import PositiveFloat
 
-    from tidy3d.components.grid.grid_spec.constants import CornersAndConvexity
     from tidy3d.components.lumped_element import LumpedElementType
     from tidy3d.components.structure import MeshOverrideStructure, StructureType
     from tidy3d.components.types import CoordinateOptional, PriorityMode, Shapely
@@ -55,6 +56,8 @@ def override_structures_used(self: GridSpec) -> tuple[bool, bool, bool]:
     return tuple(override_used)
 
 
+@at_core
+@core_arguments
 def internal_snapping_points(
     self: GridSpec,
     structures: list[Structure],
@@ -87,36 +90,18 @@ def internal_snapping_points(
     list[CoordinateOptional]
         List of snapping points coordinates.
     """
-
-    # no need to generate anything if autogrid is not used
-    if not self.auto_grid_used:
-        return []
-
-    snapping_points = []
-    # 1) from layer refinement spec
-    if self.layer_refinement_used:
-        for ind, layer_spec in enumerate(self.layer_refinement_specs):
-            if cached_corners_and_convexity is not None:
-                cached_data = cached_corners_and_convexity[ind]
-            else:
-                cached_data = None
-            if cached_merged_geos is not None:
-                cached_merged = cached_merged_geos[ind]
-            else:
-                cached_merged = None
-            snapping_points += layer_spec.generate_snapping_points(
-                list(structures),
-                sim_bounds,
-                boundary_types,
-                cached_data,
-                cached_merged,
-            )
-    # ) from lumped_elements
-    for lumped_element in lumped_elements:
-        snapping_points += lumped_element.to_snapping_points()
-    return snapping_points
+    return self._core_schema.internal_snapping_points(
+        structures=structures,
+        lumped_elements=lumped_elements,
+        boundary_types=boundary_types,
+        sim_bounds=sim_bounds,
+        cached_corners_and_convexity=cached_corners_and_convexity,
+        cached_merged_geos=cached_merged_geos,
+    )
 
 
+@at_core
+@core_arguments
 def all_snapping_points(
     self: GridSpec,
     structures: list[Structure],
@@ -144,15 +129,13 @@ def all_snapping_points(
     list[CoordinateOptional]
         List of snapping points coordinates.
     """
-
-    if internal_snapping_points is None:
-        return self.internal_snapping_points(
-            structures,
-            lumped_elements,
-            boundary_types,
-            sim_bounds,
-        ) + list(self.snapping_points)
-    return internal_snapping_points + list(self.snapping_points)
+    return self._core_schema.all_snapping_points(
+        structures=structures,
+        lumped_elements=lumped_elements,
+        boundary_types=boundary_types,
+        sim_bounds=sim_bounds,
+        internal_snapping_points=internal_snapping_points,
+    )
 
 
 def external_override_structures(self: GridSpec) -> list[StructureType]:
@@ -160,6 +143,8 @@ def external_override_structures(self: GridSpec) -> list[StructureType]:
     return [s.to_static() for s in self.override_structures]
 
 
+@at_core
+@core_arguments
 def internal_override_structures(
     self: GridSpec,
     structures: list[Structure],
@@ -195,39 +180,19 @@ def internal_override_structures(
     list[StructureType]
         List of override structures.
     """
-
-    # no need to generate anything if autogrid is not used
-    if not self.auto_grid_used:
-        return []
-
-    override_structures = []
-    # 1) from layer refinement spec
-    if self.layer_refinement_used:
-        for ind, layer_spec in enumerate(self.layer_refinement_specs):
-            if cached_corners_and_convexity is not None:
-                cached_data = cached_corners_and_convexity[ind]
-            else:
-                cached_data = None
-            if cached_merged_geos is not None:
-                cached_merged = cached_merged_geos[ind]
-            else:
-                cached_merged = None
-            # use simulation size derived from bounds for vacuum dl
-            sim_size_local = tuple(bmax - bmin for bmin, bmax in zip(*sim_bounds))
-            override_structures += layer_spec.generate_override_structures(
-                self._min_vacuum_dl_in_autogrid(wavelength, sim_size_local),
-                list(structures),
-                sim_bounds,
-                boundary_types,
-                cached_data,
-                cached_merged,
-            )
-    # 2) from lumped element
-    for lumped_element in lumped_elements:
-        override_structures += lumped_element.to_mesh_overrides()
-    return override_structures
+    return self._core_schema.internal_override_structures(
+        structures=structures,
+        wavelength=wavelength,
+        sim_bounds=sim_bounds,
+        lumped_elements=lumped_elements,
+        boundary_types=boundary_types,
+        cached_corners_and_convexity=cached_corners_and_convexity,
+        cached_merged_geos=cached_merged_geos,
+    )
 
 
+@at_core
+@core_arguments
 def all_override_structures(
     self: GridSpec,
     structures: list[Structure],
@@ -262,59 +227,12 @@ def all_override_structures(
     list[StructureType]
         List of sorted override structures.
     """
-
-    if internal_override_structures is None:
-        internal_override_structures = self.internal_override_structures(
-            structures,
-            wavelength,
-            sim_bounds,
-            lumped_elements,
-            boundary_types,
-        )
-    all_structures = internal_override_structures + self.external_override_structures
-    return Structure._sort_structures(all_structures, structure_priority_mode)
-
-
-def _get_all_structures_affecting_grid(
-    self: GridSpec,
-    structures: list[Structure],
-    wavelength: PositiveFloat,
-    lumped_elements: list[LumpedElementType],
-    boundary_types: tuple[tuple[str, str], tuple[str, str], tuple[str, str]],
-    sim_bounds: tuple,
-    structure_priority_mode: PriorityMode = "equal",
-    internal_override_structures: list[MeshOverrideStructure] | None = None,
-) -> list[StructureType]:
-    """Get all structures including original structures and all override structures.
-
-    Parameters
-    ----------
-    structures : List[Structure]
-        List of structures, with the simulation structure being the first item.
-    wavelength : PositiveFloat
-        Wavelength to use for minimal step size in vacuum.
-    lumped_elements : List[LumpedElementType]
-        List of lumped elements.
-    boundary_types : tuple[tuple[str, str], tuple[str, str], tuple[str, str]]
-        Boundary type of the simulation domain.
-    sim_bounds : tuple
-        Bounds of the simulation domain excluding the PML regions.
-    structure_priority_mode : PriorityMode
-        Structure priority setting.
-    internal_override_structures : List[MeshOverrideStructure]
-        If `None`, recomputes internal override structures.
-
-    Returns
-    -------
-    List[StructureType]
-        List of all structures including original structures and override structures.
-    """
-    return list(structures) + self.all_override_structures(
-        list(structures),
-        wavelength,
-        lumped_elements,
-        boundary_types,
-        sim_bounds,
-        structure_priority_mode,
-        internal_override_structures,
+    return self._core_schema.all_override_structures(
+        structures=structures,
+        wavelength=wavelength,
+        lumped_elements=lumped_elements,
+        boundary_types=boundary_types,
+        sim_bounds=sim_bounds,
+        structure_priority_mode=structure_priority_mode,
+        internal_override_structures=internal_override_structures,
     )

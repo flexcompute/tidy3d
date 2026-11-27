@@ -41,11 +41,12 @@ from .lorentz import Lorentz
 from .lossy_metal import LossyMetalMedium
 from .pole_residue import DispersiveMedium, PoleResidue
 from .sellmeier import Sellmeier
+from .viz import plot_elements_nk
 
 
 def _medium_numerics() -> Any:
     """Import shared medium kernels after Pydantic model rebuilds finish."""
-    from flexcompute.core._migration.em.numerical.raw import medium as medium_numerics
+    from flexcompute.em.numerical.raw import medium as medium_numerics
 
     return medium_numerics
 
@@ -96,10 +97,10 @@ class Medium2D(AbstractMedium):
         """Check compatibility with modulation_spec."""
         # Thin field adapter that calls the core rule. ``import tidy3d`` builds ``Medium2D``
         # (built at import), so it stays off the construction path.
-        from flexcompute.core._migration.em.material.medium.validation import (
+        from flexcompute.core.validation import raise_first_error
+        from flexcompute.em.material.medium.validation import (
             validate_unsupported_modulation_spec,
         )
-        from flexcompute.core.validation import raise_first_error
 
         raise_first_error(
             validate_unsupported_modulation_spec(
@@ -130,7 +131,7 @@ class Medium2D(AbstractMedium):
         """ss/tt components must be both PEC or non-PEC."""
         # Thin check that calls the core rule. ``import tidy3d`` builds ``Medium2D`` (built at
         # import), so it stays off the construction path.
-        from flexcompute.core._migration.em.material.medium.validation import (
+        from flexcompute.em.material.medium.validation import (
             validate_two_d_inplane_pec,
         )
 
@@ -445,21 +446,7 @@ class Medium2D(AbstractMedium):
             "'Medium2D.to_anisotropic_medium' or 'Medium2D.to_pole_residue' first "
             "to obtain the physical refractive index."
         )
-
-        freqs = np.array(freqs)
-        freqs_thz = freqs / 1e12
-
-        for label, medium_component in self.elements.items():
-            eps_complex = medium_component.eps_model(freqs)
-            n, k = AbstractMedium.eps_complex_to_nk(eps_complex)
-            ax.plot(freqs_thz, n, label=f"n, eps_{label}")
-            ax.plot(freqs_thz, k, label=f"k, eps_{label}")
-
-        ax.set_xlabel("frequency (THz)")
-        ax.set_title("medium dispersion")
-        ax.legend()
-        ax.set_aspect("auto")
-        return ax
+        return plot_elements_nk(self.elements, freqs, ax)
 
     @add_ax_if_none
     def plot_sigma(self, freqs: float, ax: Ax = None) -> Ax:

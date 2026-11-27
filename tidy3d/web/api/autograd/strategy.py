@@ -39,7 +39,7 @@ from .utils import filter_vjp_map, zero_vjp_map
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
 
-    from flexcompute.core._migration.em.derivatives import DerivativeProgram
+    from flexcompute.em.derivatives import DerivativeProgram
 
     from tidy3d.components.autograd import AutogradFieldMap
 

@@ -208,7 +208,7 @@ class AbstractOptimizer(InvdesBaseModel, abc.ABC):
                     history[key] = [value]
 
             # display information
-            result = InverseDesignResult(design=result.design, **history)
+            result = InverseDesignResult(design=self.design, **history)
             self.display_fn(result, step_index=step_index)
             if callback:
                 callback(result, step_index=step_index, aux_data=aux_data)
@@ -217,7 +217,7 @@ class AbstractOptimizer(InvdesBaseModel, abc.ABC):
             if self.results_cache_fname:
                 result.to_file(self.results_cache_fname)
 
-        return InverseDesignResult(design=result.design, **history)
+        return InverseDesignResult(design=self.design, **history)
 
     def continue_run_from_file(
         self,

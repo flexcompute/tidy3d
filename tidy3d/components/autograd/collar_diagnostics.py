@@ -11,7 +11,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 import numpy as np
-from flexcompute.core._migration.em.numerical.raw.collar import samples_near_cut
+from flexcompute.em.numerical.raw.collar import samples_near_cut
 
 from tidy3d.components.structure import Structure
 

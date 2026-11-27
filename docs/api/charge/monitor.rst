@@ -3,22 +3,33 @@
 Monitors
 ----------
 
-Monitors record steady-state charge quantities over a region: the electrostatic
-potential, free-carrier concentrations, current density, electric field,
-energy bands, generation-recombination rates, doping and ionized dopant concentrations, and
-per-equation residuals. A charge simulation requires at least one of
-``SteadyPotentialMonitor``, ``SteadyFreeCarrierMonitor``,
+Monitors record steady-state charge quantities in a region at each bias point: the
+electric potential, the carrier concentrations, the current density, the electric field,
+the energy bands, the generation-recombination rates, the doping and ionized dopant
+concentrations, the self-heating and the residual of each equation. A charge simulation
+requires at least one of ``SteadyPotentialMonitor``, ``SteadyFreeCarrierMonitor``,
 ``SteadyCapacitanceMonitor``, ``SteadyCurrentDensityMonitor``,
 ``SteadyChargeResidualMonitor``, ``SteadyGenerationRecombinationMonitor``,
-``SteadyDopingMonitor`` or ``SelfHeatingMonitor``;
-``SteadyElectricFieldMonitor`` and
-``SteadyEnergyBandMonitor`` are additional outputs and do not satisfy this
-requirement on their own.
+``SteadyDopingMonitor`` or ``SelfHeatingMonitor``. ``SteadyElectricFieldMonitor`` and
+``SteadyEnergyBandMonitor`` do not satisfy this requirement on their own.
 
-.. note::
-   ``SteadyCapacitanceMonitor`` reports capacitance from a DC voltage sweep, so it
-   requires a voltage source that sweeps an array of voltages
-   (``len(voltage) > 1``).
+Monitor data are returned on the mesh of the solver, as a ``TriangularGridDataset`` for a
+plane or a 2D simulation and as a ``TetrahedralGridDataset`` for a volume. A monitor with zero
+size in at least two dimensions, counting the zero-size dimension of a 2D simulation,
+covers a line or a point and returns Cartesian data.
+``SteadyCapacitanceMonitor``, ``SteadyElectricFieldMonitor`` and
+``SteadyCurrentDensityMonitor`` cannot cover a line or a point. To resample recorded data
+onto a Cartesian grid, use ``to_spatial_data_array`` on the monitor data.
+The ``voltage`` coordinate of the data holds the bias points. For a current sweep on a
+:class:`CurrentBC` it holds the solved potential of the swept terminal.
+
+``SteadyCapacitanceMonitor`` computes the capacitance from the voltage sweep, so it requires
+a :class:`VoltageBC` whose source sweeps at least two voltages (``len(voltage) > 1``).
+
+``SteadyChargeResidualMonitor``, ``SteadyGenerationRecombinationMonitor``,
+``SteadyDopingMonitor`` and, in a charge simulation, ``SelfHeatingMonitor`` are not
+available on the legacy solver (``use_accelerated_solver=False``). See
+:ref:`charge-accelerated-only-features`.
 
 .. autosummary::
    :toctree: ../_autosummary/

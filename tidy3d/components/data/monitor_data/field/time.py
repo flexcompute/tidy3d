@@ -3,7 +3,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 import autograd.numpy as np
-from flexcompute.core._migration.em.numerical.raw import field_data as field_data_numerics
+from flexcompute.em.numerical.raw import field_data as field_data_numerics
 from pydantic import Field
 
 from tidy3d.components.base import cached_property
@@ -75,25 +75,19 @@ class FieldTimeData(FieldTimeDataset, ElectromagneticFieldData):
         # Tangential fields are ordered as E1, E2, H1, H2
         tan_fields = self._colocated_tangential_fields
         dim1, dim2 = self._tangential_dims
-        e_x_h = np.real(tan_fields["E" + dim1]) * np.real(tan_fields["H" + dim2])
-        e_x_h -= np.real(tan_fields["E" + dim2]) * np.real(tan_fields["H" + dim1])
-        return e_x_h
+        return field_data_numerics.instantaneous_poynting(
+            tan_fields["E" + dim1],
+            tan_fields["E" + dim2],
+            tan_fields["H" + dim1],
+            tan_fields["H" + dim2],
+        )
 
     def _compute_flux(self) -> FluxTimeDataArray:
         """Compute instantaneous flux."""
         dim1, dim2 = self._tangential_dims
         tangential_dims = self._tangential_dims
 
-        if getattr(self.monitor, "use_colocated_integration", self.monitor.colocate):
-            fields = self._colocated_tangential_fields
-            dS = self._diff_area.to_numpy()
-            dS_numpy = (dS, dS)
-        else:
-            fields = self._tangential_fields
-            dS_EuHv, dS_EvHu, _, _ = self._diff_area_at_yee_positions(
-                truncate_to_monitor_bounds=True
-            )
-            dS_numpy = (dS_EuHv.to_numpy(), dS_EvHu.to_numpy())
+        fields, dS_numpy = self._flux_fields_and_areas()
 
         # Put spatial dims last: (..., u, v)
         Eu = np.real(fields["E" + dim1].transpose(..., *tangential_dims).to_numpy())

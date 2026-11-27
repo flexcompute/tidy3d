@@ -15,6 +15,7 @@ from tidy3d.components.monitor import (
     PermittivityMonitor,
 )
 from tidy3d.components.types import Direction, FreqArray
+from tidy3d.components.validators import validate_colocated_integration
 
 if TYPE_CHECKING:
     from .sweep import EMESweepSpecType
@@ -275,6 +276,8 @@ class EMEFieldMonitor(EMEMonitor, AbstractFieldMonitor):
         "A value of 'None' will record all modes.",
     )
 
+    _colocated_integration_validator = validate_colocated_integration()
+
     def storage_size(
         self,
         num_cells: int,
@@ -429,6 +432,8 @@ def _stored_direction(modes: object) -> str | None:
     monitor = getattr(data, "monitor", None)
     if isinstance(monitor, EMEModeSolverMonitor):
         return monitor.direction
+    if isinstance(monitor, ModeSolverMonitor):
+        return monitor._store_fields_direction
     return getattr(monitor, "store_fields_direction", None)
 
 

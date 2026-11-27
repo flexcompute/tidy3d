@@ -1,4 +1,4 @@
-"""Defines heat material specifications"""
+"""Defines charge media."""
 
 from __future__ import annotations
 
@@ -12,7 +12,6 @@ from tidy3d.components.base import Tidy3dBaseModel
 from tidy3d.components.data.data_array import SpatialDataArray
 from tidy3d.components.material.tensor import AbstractPrincipalAxesTensor
 from tidy3d.components.tcad.doping import ConstantDoping, DopingBoxType
-from tidy3d.components.tcad.generation_recombination import DistributedGeneration
 from tidy3d.components.tcad.ionization import DopantIonizationModelType, MultiSiteIonization
 from tidy3d.components.tcad.types import (
     AlloyMobility,
@@ -54,7 +53,13 @@ class AnisotropicPermittivity(AbstractPrincipalAxesTensor):
     by ``theta`` from +x towards +y, which gives a positive ``xy`` component when ``xx > yy``.
 
     Use :meth:`from_components` to build an instance from the six symmetric components in the
-    global frame. Only the accelerated charge solver supports an anisotropic permittivity.
+    global frame.
+
+    An anisotropic permittivity is supported only in charge simulations on the accelerated
+    solver. The legacy solver, selected with ``use_accelerated_solver=False``, and conduction
+    simulations reject it. Reflection ``symmetry`` along an axis is rejected when the tensor
+    couples that axis to the others. In a 2D simulation, the components along the zero-size
+    axis do not enter the solution.
 
     Example
     -------
@@ -166,8 +171,8 @@ class AbstractChargeMedium(Tidy3dBaseModel):
     permittivity: Annotated[float, Field(ge=1.0)] | AnisotropicPermittivity = Field(
         default=1.0,
         title="Permittivity",
-        description="Relative permittivity. Either an isotropic scalar or an "
-        "``AnisotropicPermittivity``.",
+        description="Relative permittivity: a scalar of at least 1, or an "
+        ":class:`.AnisotropicPermittivity`.",
         json_schema_extra={"units": PERMITTIVITY},
     )
 
@@ -244,8 +249,8 @@ class AbstractChargeMedium(Tidy3dBaseModel):
 
 class ChargeInsulatorMedium(AbstractChargeMedium):
     """
-    Insulating medium. Conduction simulations will not solve for electric
-    potential in a structure that has a medium with this ``charge``.
+    Insulating medium. A charge simulation solves the Poisson equation in an insulator, which
+    holds no free carriers. A conduction simulation does not solve for the potential in it.
 
     Example
     -------
@@ -255,12 +260,12 @@ class ChargeInsulatorMedium(AbstractChargeMedium):
 
     Note
     ----
-        A relative permittivity :math:`\\varepsilon` will be assumed 1 if no value is specified.
+        The relative permittivity :math:`\\varepsilon` defaults to 1.
     """
 
 
 class ChargeConductorMedium(AbstractChargeMedium):
-    """Conductor medium for conduction simulations.
+    """Conductor medium for conduction and charge simulations.
 
     Example
     -------
@@ -269,42 +274,53 @@ class ChargeConductorMedium(AbstractChargeMedium):
 
     Note
     ----
-        A relative permittivity will be assumed 1 if no value is specified.
+        The relative permittivity defaults to 1.
 
-        In a charge simulation a conductor is an ideal equipotential electrode and takes no
-        part in the heat solve, so a heat medium given to it is not used.
+        In a charge simulation a conductor is an ideal equipotential electrode with no Joule
+        heat of its own. On the accelerated solver, the contact faces of one conductor structure
+        form one terminal, and a conductor without a boundary condition that touches the metal
+        of a terminal joins it. A conductor that touches a semiconductor needs a
+        :class:`.VoltageBC`, :class:`.CurrentBC` or :class:`.InsulatingBC`. A conductor that
+        reaches only insulators and has no boundary condition floats with zero net charge. On
+        the legacy solver, selected with ``use_accelerated_solver=False``, the faces of a
+        conductor without a boundary condition carry no current.
+
+        A self-heating charge simulation on the accelerated solver conducts heat through a
+        conductor that has a solid heat medium. Other charge simulations leave conductors out
+        of the heat solve, so a heat medium given to one is not used.
     """
 
     conductivity: PositiveFloat = Field(
         title="Electric conductivity",
-        description="Electric conductivity of material.",
+        description="Electric conductivity of the material, used by conduction simulations. A "
+        "charge simulation treats the conductor as an equipotential and does not use it.",
         json_schema_extra={"units": CONDUCTIVITY},
     )
 
     work_function: PositiveFloat | None = Field(
         default=None,
         title="Work function",
-        description="Metal work function :math:`W` [eV]. Required on the metal "
-        "side of a Schottky contact, and on the metal of a gate -- a "
-        "'VoltageBC' whose faces all lie on an insulator. Such a face is "
-        "offset from its applied voltage by :math:`W`, and reads "
-        ":math:`V - (W - \\chi)` against the semiconductor electron affinity "
-        ":math:`\\chi` that potentials are reported in.",
+        description="Metal work function :math:`W` [eV]. Required on the metal of a Schottky "
+        "contact and on the metal of a gate, a contact that reaches only insulators. A contact "
+        "face on an insulator then sits at the potential :math:`V - (W - \\chi_\\mathrm{ref})` "
+        "for an applied voltage :math:`V`, with :math:`\\chi_\\mathrm{ref}` the electron affinity "
+        "of the reference semiconductor (see :class:`.VoltageBC`). This holds on every metal "
+        "of a terminal, including the metal of an ohmic contact and metals of another medium "
+        "that touch it, and then requires ``electron_affinity`` on the semiconductors. A metal "
+        "of an ohmic contact without a work function, its own or one touching it, takes the "
+        "potential of the contact's semiconductor faces on its insulator faces, as if its work "
+        "function matched the semiconductor there. Used only by the accelerated solver.",
         json_schema_extra={"units": ELECTRON_VOLT},
     )
 
 
 class SemiconductorMedium(AbstractChargeMedium):
     """
-    This class is used to define semiconductors.
+    Semiconductor medium for charge simulations.
 
     Notes
     -----
-    Semiconductors are associated with ``Charge`` simulations. During these simulations
-    the Drift-Diffusion (DD) equations will be solved in semiconductors. In what follows, a
-    description of the assumptions taken and its limitations is put forward.
-
-    The iso-thermal DD equations are summarized here
+    A charge simulation solves the drift-diffusion equations in semiconductors:
 
     .. math::
 
@@ -325,35 +341,34 @@ class SemiconductorMedium(AbstractChargeMedium):
             q \\frac{\\partial p}{\\partial t} = -\\nabla \\cdot \\mathbf{J_p} - qR
         \\end{equation}
 
-    The system defaults to isothermal conditions at :math:`T=300 \\text{K}`.
-    Non-isothermal (self-heating) simulations can be enabled via appropriate
-    analysis specifications (e.g., ``SteadyChargeDCAnalysis``).
+    The lattice temperature comes from the analysis: uniform with
+    :class:`.IsothermalSteadyChargeDCAnalysis`, and prescribed or solved together with the
+    charge transport with :class:`.SteadyChargeDCAnalysis`.
 
-    The above system requires the definition of the flux functions (free carrier current density), :math:`\\mathbf{J_n}` and
-    :math:`\\mathbf{J_p}`. We consider the usual form
+    The electron and hole current densities are
 
     .. math::
 
         \\begin{equation}
-             \\mathbf{J_n} = q \\mu_n \\mathbf{F_{n}} + q D_n \\nabla n
+             \\mathbf{J_n} = q \\mu_n n \\mathbf{F_{n}} + q D_n \\nabla n
         \\end{equation}
 
 
     .. math::
 
         \\begin{equation}
-             \\mathbf{J_p} = q \\mu_p \\mathbf{F_{p}} - q D_p \\nabla p
+             \\mathbf{J_p} = q \\mu_p p \\mathbf{F_{p}} - q D_p \\nabla p
         \\end{equation}
 
 
-    where the effective fields :math:`\\mathbf{F_{n,p}}` [1]_ are the gradients of the carriers'
-    driving potentials. Besides the electrostatic potential :math:`\\psi`, these include the
-    electron affinity, the band gap and its narrowing :math:`\\Delta E_g`, the effective densities
-    of states and, with Fermi-Dirac statistics, the degeneracy correction. Heterojunction band
-    offsets, doping-dependent band-gap narrowing and, in non-isothermal simulations, lattice
-    temperature gradients therefore all drive current.
+    with :math:`D_{n,p} = \\mu_{n,p} k_B T / q`. The effective fields :math:`\\mathbf{F_{n,p}}`
+    [1]_ are the gradients of the carriers' driving potentials. Besides the electrostatic
+    potential :math:`\\psi`, these include the electron affinity, the band gap and its narrowing
+    :math:`\\Delta E_g`, the effective densities of states and, with Fermi-Dirac statistics, the
+    degeneracy correction. Heterojunction band offsets, doping-dependent band-gap narrowing and,
+    in non-isothermal simulations, lattice temperature gradients therefore all drive current.
 
-    Let's explore how material properties are defined as class parameters or other classes.
+    The symbols map to the fields of this class as follows.
 
      .. list-table::
        :widths: 25 25 75
@@ -378,43 +393,46 @@ class SemiconductorMedium(AbstractChargeMedium):
            ionized
        * - :math:`N_c`
          - ``N_c``
-         - Effective density of states in the conduction band.
+         - Effective density of states in the conduction band
        * - :math:`N_v`
          - ``N_v``
-         - Effective density of states in valence band.
+         - Effective density of states in the valence band
        * - :math:`R`
          - ``R``
-         - Generation-Recombination term.
+         - Net recombination rate
        * - :math:`E_g`
          - ``E_g``
-         - Bandgap Energy.
+         - Band gap
        * - :math:`\\Delta E_g`
          - ``delta_E_g``
-         - Bandgap Narrowing.
-       * - :math:`\\sigma`
-         - ``conductivity``
-         - Electrical conductivity.
+         - Band-gap narrowing
+       * - :math:`\\chi`
+         - ``electron_affinity``
+         - Electron affinity
+       * - :math:`\\mu_n`, :math:`\\mu_p`
+         - ``mobility_n``, ``mobility_p``
+         - Electron and hole mobilities
        * - :math:`\\varepsilon_r`
          - ``permittivity``
-         - Relative permittivity.
+         - Relative permittivity
        * - :math:`q`
          - ``tidy3d.constants.Q_e``
-         - Fundamental electron charge.
+         - Elementary charge
 
     Note
     ----
         An incomplete ionization law of ``donor_ionization`` or ``acceptor_ionization`` makes
-        the level exchange carriers with one band: donors follow the electron quasi-Fermi level
-        :math:`E_{Fn}`, acceptors the hole quasi-Fermi level :math:`E_{Fp}`. With Boltzmann
-        statistics :math:`\\exp((E_{Fn} - E_c)/k_B T) = n/N_c`, and with Fermi-Dirac statistics
-        the exponent is the reduced Fermi level of the local carrier density. The occupation is
-        the steady state of the level, also in small-signal analyses, where it follows the signal
-        at every frequency: the response is the low-frequency limit of the dopant charge.
+        the dopant level exchange carriers with one band. Donors follow the electron quasi-Fermi
+        level :math:`E_{Fn}` and acceptors the hole quasi-Fermi level :math:`E_{Fp}`. With
+        Boltzmann statistics :math:`\\exp((E_{Fn} - E_c)/k_B T) = n/N_c`. With Fermi-Dirac
+        statistics the exponent is the reduced Fermi level of the local carrier density. The
+        occupation is the steady state of the level. In a small-signal analysis it follows the
+        signal at every frequency, so the dopant charge responds as it does at low frequency.
 
         The ionized concentrations enter the Poisson equation and the charge neutrality of ohmic
-        contacts, and they shift a :class:`SlotboomBandGapNarrowing` so that neutral material keeps
-        the minority-carrier density the narrowing was fitted to. Mobility, lifetime and bandgap
-        narrowing models otherwise keep reading the total doping.
+        contacts. They also shift a :class:`SlotboomBandGapNarrowing`, so that neutral material
+        keeps the minority-carrier density the narrowing was fitted to. Mobility, lifetime and
+        band-gap narrowing models otherwise read the total doping.
 
     Example
     -------
@@ -439,7 +457,7 @@ class SemiconductorMedium(AbstractChargeMedium):
         ...         ref_N=2.23e17,
         ...         exp_N=0.719,
         ...         exp_1=-0.57,
-        ...         exp_2=-2.33,
+        ...         exp_2=-2.23,
         ...         exp_3=2.4,
         ...         exp_4=-0.146,
         ...     ),
@@ -467,102 +485,115 @@ class SemiconductorMedium(AbstractChargeMedium):
         ... )
 
 
-    Warning
-    -------
-        Current limitations of the formulation include:
-
-        - Boltzmann statistics by default; Fermi-Dirac statistics available
-        - Isothermal by default at T=300K; self-heating available through analysis spec
-        - Steady-state DC and small-signal AC analyses supported
-        - Dopants are considered to be fully ionized
-        - Schottky contacts available via ``VoltageBC(model="schottky_mott")``; see :class:`.VoltageBC`.
-
     Note
     ----
-        - Both :math:`N_a` and :math:`N_d` can be specified using one or more doping boxes.
-          Boxes that overlap in space have their concentrations summed. Boxes that only
-          share a boundary (abut) do not double the concentration there; the box listed
-          last in the list takes precedence on that shared boundary. Use :class:`.CustomDoping`
-          to add a :class:`.SpatialDataArray` custom profile to other doping boxes.
-        - Default values for parameters and models are those appropriate for Silicon.
-        - The current implementation is a good approximation for non-degenerate semiconductors.
+        - Carrier statistics are Boltzmann by default. For degenerate material, set
+          ``fermi_dirac=True`` on the analysis.
+        - The available analyses are steady-state DC and small-signal AC.
+        - :math:`N_a` and :math:`N_d` each take one or more doping boxes. Boxes that overlap
+          have their concentrations summed. Boxes that only share a boundary do not double the
+          concentration there, and the box listed last takes precedence on that boundary. A
+          :class:`.CustomDoping` adds a :class:`.SpatialDataArray` profile to the other boxes.
 
-
-    .. [1] Schroeder, D., T. Ostermann, and O. Kalz. "Comparison of transport models far the simulation of degenerate semiconductors." Semiconductor science and technology 9.4 (1994): 364.
-
+    References
+    ----------
+        .. [1] D. Schroeder, T. Ostermann, and O. Kalz, "Comparison of transport models for
+               the simulation of degenerate semiconductors," Semicond. Sci. Technol. 9(4),
+               364-369 (1994). DOI: 10.1088/0268-1242/9/4/005.
     """
 
     N_c: EffectiveDOSModelType | PositiveFloat = Field(
         title="Effective density of electron states",
-        description=":math:`N_c` Effective density of states in the conduction band.",
+        description="Effective density of states :math:`N_c` of the conduction band: a "
+        ":class:`.ConstantEffectiveDOS`, :class:`.IsotropicEffectiveDOS`, "
+        ":class:`.MultiValleyEffectiveDOS` or :class:`.DualValleyEffectiveDOS`. A float is "
+        "deprecated and is converted to a :class:`.ConstantEffectiveDOS`.",
         json_schema_extra={"units": PERCMCUBE},
     )
 
     N_v: EffectiveDOSModelType | PositiveFloat = Field(
         title="Effective density of hole states",
-        description=":math:`N_v` Effective density of states in the valence band.",
+        description="Effective density of states :math:`N_v` of the valence band: a "
+        ":class:`.ConstantEffectiveDOS`, :class:`.IsotropicEffectiveDOS`, "
+        ":class:`.MultiValleyEffectiveDOS` or :class:`.DualValleyEffectiveDOS`. A float is "
+        "deprecated and is converted to a :class:`.ConstantEffectiveDOS`.",
         json_schema_extra={"units": PERCMCUBE},
     )
 
     E_g: EnergyBandGapModelType | PositiveFloat = Field(
         title="Band-gap energy",
-        description=":math:`E_g` Band-gap energy",
+        description="Band gap :math:`E_g`: a :class:`.ConstantEnergyBandGap` or "
+        ":class:`.VarshniEnergyBandGap`. A float is deprecated and is converted to a "
+        ":class:`.ConstantEnergyBandGap`.",
         json_schema_extra={"units": ELECTRON_VOLT},
     )
 
     electron_affinity: PositiveFloat | None = Field(
         default=None,
         title="Electron affinity",
-        description=":math:`\\chi` Electron affinity [eV]. Required on the "
-        "semiconductor side of a Schottky contact, and on every semiconductor "
-        "of a device carrying a gate -- a 'VoltageBC' on an insulator -- whose "
-        "potential is referenced to the vacuum level rather than to a "
-        "semiconductor contact. Also used by the accelerated charge solver for "
-        "semiconductor heterojunction band offsets.",
+        description="Electron affinity :math:`\\chi`. It sets the band offsets at "
+        "heterojunctions and the barrier of a Schottky contact. It is required on the "
+        "semiconductor of a Schottky contact, and on every semiconductor of a simulation with "
+        "a gate, a contact that reaches only insulators. The accelerated solver reads an unset value as "
+        "0 eV. The legacy solver ignores this field, uses 0 eV and warns.",
         json_schema_extra={"units": ELECTRON_VOLT},
     )
 
     richardson_electron: PositiveFloat | None = Field(
         default=None,
         title="Electron Richardson constant",
-        description=":math:`A^*_n` Electron Richardson constant "
-        "[A/(cm^2 K^2)]. Used by accelerated charge thermionic transport for "
-        "Schottky contacts and semiconductor heterojunctions.",
+        description="Electron Richardson constant :math:`A^*_n` [A/(cm^2 K^2)]. It sets the "
+        "thermionic emission velocity :math:`A^*_n T^2 / (q N_c)` of electrons at Schottky "
+        "contacts and heterojunctions. It is required on the semiconductor of a Schottky "
+        "contact. At a heterojunction both sides use the geometric mean of their two values, "
+        "and an unset value defaults to :math:`A_0 m^*/m_0`, with "
+        ":math:`A_0 = 120.17` A/(cm^2 K^2) and :math:`m^*` the density-of-states mass that "
+        "``N_c`` gives at 300 K. The legacy solver ignores this field.",
     )
 
     richardson_hole: PositiveFloat | None = Field(
         default=None,
         title="Hole Richardson constant",
-        description=":math:`A^*_p` Hole Richardson constant [A/(cm^2 K^2)]. "
-        "Used by accelerated charge thermionic transport for Schottky contacts "
-        "and semiconductor heterojunctions.",
+        description="Hole Richardson constant :math:`A^*_p` [A/(cm^2 K^2)]. It sets the "
+        "thermionic emission velocity :math:`A^*_p T^2 / (q N_v)` of holes at Schottky "
+        "contacts and heterojunctions. It is required on the semiconductor of a Schottky "
+        "contact. At a heterojunction both sides use the geometric mean of their two values, "
+        "and an unset value defaults to :math:`A_0 m^*/m_0`, with "
+        ":math:`A_0 = 120.17` A/(cm^2 K^2) and :math:`m^*` the density-of-states mass that "
+        "``N_v`` gives at 300 K. The legacy solver ignores this field.",
     )
 
     mobility_n: MobilityModelType = Field(
         discriminator=TYPE_TAG_STR,
         title="Mobility model for electrons",
-        description="Mobility model for electrons",
+        description="Electron mobility model: a :class:`.ConstantMobilityModel`, "
+        ":class:`.CaugheyThomasMobility`, :class:`.MasettiMobility` or "
+        ":class:`.AlloyMobility`, of the same class as ``mobility_p``.",
     )
 
     mobility_p: MobilityModelType = Field(
         discriminator=TYPE_TAG_STR,
         title="Mobility model for holes",
-        description="Mobility model for holes",
+        description="Hole mobility model: a :class:`.ConstantMobilityModel`, "
+        ":class:`.CaugheyThomasMobility`, :class:`.MasettiMobility` or "
+        ":class:`.AlloyMobility`, of the same class as ``mobility_n``.",
     )
 
     R: tuple[discriminated_union(RecombinationModelType), ...] = Field(
         default=(),
         title="Generation-Recombination models",
-        description="Array containing the R models to be applied to the material. "
-        "Each mechanism such as Shockley-Read-Hall, Auger, radiative, band-to-band tunneling and "
-        "impact ionization should appear at most once per medium: of a mechanism listed twice, "
-        "only one entry is used. Several :class:`.DistributedGeneration` entries add up.",
+        description="Generation and recombination models of the medium. Each mechanism, such "
+        "as Shockley-Read-Hall, Auger, radiative, band-to-band tunneling or impact ionization, "
+        "may appear at most once. Of a mechanism listed twice, only one entry is used, and the "
+        "medium warns. On the accelerated solver several :class:`.DistributedGeneration` entries "
+        "add up. The legacy solver uses only the last one.",
     )
 
     delta_E_g: BandGapNarrowingModelType | None = Field(
         default=None,
-        title="Bandgap narrowing model.",
-        description=":math:`\\Delta E_g` Bandgap narrowing model.",
+        title="Band-gap narrowing model.",
+        description="Band-gap narrowing model :math:`\\Delta E_g`, a "
+        ":class:`.SlotboomBandGapNarrowing`. ``None`` means no narrowing.",
         json_schema_extra={"units": ELECTRON_VOLT},
     )
 
@@ -574,9 +605,10 @@ class SemiconductorMedium(AbstractChargeMedium):
     ) = Field(
         default=(),
         title="Doping: Acceptor concentration",
-        description="Concentration of acceptor impurities, which create mobile holes, resulting in p-type material. "
-        "Can be specified as a single float for uniform doping, a :class:`SpatialDataArray` for a custom profile, "
-        "or a tuple/list of geometric shapes to define specific doped regions.",
+        description="Acceptor concentration :math:`N_a`: a tuple of doping boxes, such as "
+        ":class:`.ConstantDoping`, :class:`.GaussianDoping` and :class:`.CustomDoping`, or a "
+        ":class:`.SpatialDataArray`. A float is deprecated and is converted to a "
+        ":class:`.ConstantDoping`.",
         json_schema_extra={"units": PERCMCUBE},
     )
 
@@ -588,9 +620,10 @@ class SemiconductorMedium(AbstractChargeMedium):
     ) = Field(
         default=(),
         title="Doping: Donor concentration",
-        description="Concentration of donor impurities, which create mobile electrons, resulting in n-type material. "
-        "Can be specified as a single float for uniform doping, a :class:`SpatialDataArray` for a custom profile, "
-        "or a tuple/list of geometric shapes to define specific doped regions.",
+        description="Donor concentration :math:`N_d`: a tuple of doping boxes, such as "
+        ":class:`.ConstantDoping`, :class:`.GaussianDoping` and :class:`.CustomDoping`, or a "
+        ":class:`.SpatialDataArray`. A float is deprecated and is converted to a "
+        ":class:`.ConstantDoping`.",
         json_schema_extra={"units": PERCMCUBE},
     )
 
@@ -598,18 +631,22 @@ class SemiconductorMedium(AbstractChargeMedium):
         default=None,
         discriminator=TYPE_TAG_STR,
         title="Donor ionization",
-        description="Incomplete ionization of the donors: the law that gives the ionized donor "
-        "concentration :math:`N_d^+` from the electron quasi-Fermi level. When ``None``, the "
-        "donors are fully ionized. Supported only by the accelerated charge solver.",
+        description="Incomplete ionization law of the donors, which gives the ionized donor "
+        "concentration :math:`N_d^+` from the electron quasi-Fermi level: a "
+        ":class:`.PearsonBardeenIonization`, :class:`.AltermattSchenkIonization` or "
+        ":class:`.MultiSiteIonization`. ``None`` means full ionization. It is supported only by "
+        "the accelerated solver.",
     )
 
     acceptor_ionization: DopantIonizationModelType | None = Field(
         default=None,
         discriminator=TYPE_TAG_STR,
         title="Acceptor ionization",
-        description="Incomplete ionization of the acceptors: the law that gives the ionized "
-        "acceptor concentration :math:`N_a^-` from the hole quasi-Fermi level. When ``None``, "
-        "the acceptors are fully ionized. Supported only by the accelerated charge solver.",
+        description="Incomplete ionization law of the acceptors, which gives the ionized acceptor "
+        "concentration :math:`N_a^-` from the hole quasi-Fermi level: a "
+        ":class:`.PearsonBardeenIonization`, :class:`.AltermattSchenkIonization` or "
+        ":class:`.MultiSiteIonization`. ``None`` means full ionization. It is supported only by "
+        "the accelerated solver.",
     )
 
     @field_validator("R")
@@ -618,17 +655,20 @@ class SemiconductorMedium(AbstractChargeMedium):
         cls, val: tuple[RecombinationModelType, ...]
     ) -> tuple[RecombinationModelType, ...]:
         """Warn about a mechanism listed twice: the solver keeps one model per mechanism."""
-        seen = set()
-        for model in val:
-            if isinstance(model, DistributedGeneration):
-                continue
-            if type(model) in seen:
-                log.warning(
-                    f"'R' lists more than one '{type(model).__name__}'. The solver keeps one "
-                    "model per mechanism, so all but one are ignored. Keep a single "
-                    "entry. Future versions of Tidy3D may reject this setup."
-                )
-            seen.add(type(model))
+        # Thin check over the core rule, for two named reasons. Built at import: the material
+        # library builds this class during `import tidy3d`, so the construction path would load
+        # the moved schema at import. Warning: the class holds data arrays, so a rerun at a
+        # parent's location would log the warning again.
+        from flexcompute.tcad.schema.validation_schema import (
+            RecombinationModelsInput,
+        )
+        from flexcompute.tcad.validation import (
+            validate_repeated_recombination_mechanism,
+        )
+
+        models = RecombinationModelsInput(model_names=tuple(type(model).__name__ for model in val))
+        for diagnostic in validate_repeated_recombination_mechanism(models):
+            log.warning(diagnostic.message)
         return val
 
     # DEPRECATION VALIDATORS
@@ -716,42 +756,54 @@ class SemiconductorMedium(AbstractChargeMedium):
 
     def _check_alloy_mole_fractions_match(self) -> Self:
         """Electrons and holes of one medium see the same alloy composition."""
-        if (
-            isinstance(self.mobility_n, AlloyMobility)
-            and isinstance(self.mobility_p, AlloyMobility)
-            and self.mobility_n.mole_fraction != self.mobility_p.mole_fraction
-        ):
-            # repr, so two unequal floats never print as the same number.
-            self._raise_validation_error_at_loc(
-                f"'mobility_n.mole_fraction' ({self.mobility_n.mole_fraction!r}) and "
-                f"'mobility_p.mole_fraction' ({self.mobility_p.mole_fraction!r}) must be equal: "
-                "both describe the composition of the same alloy.",
-                "mobility_p",
-                "mole_fraction",
-            )
+        # Thin check over the core rule, for the named reason built at import: the material
+        # library builds this class during `import tidy3d`, so the construction path would load
+        # the moved schema at import.
+        from flexcompute.tcad.schema.validation_schema import (
+            AlloyMoleFractionsInput,
+        )
+        from flexcompute.tcad.validation import validate_alloy_mole_fractions
+
+        from tidy3d.em.translate.components import _present
+
+        electrons, holes = self.mobility_n, self.mobility_p
+        fractions = AlloyMoleFractionsInput(
+            mole_fraction_n=electrons.mole_fraction
+            if isinstance(electrons, AlloyMobility)
+            else None,
+            mole_fraction_p=holes.mole_fraction if isinstance(holes, AlloyMobility) else None,
+        )
+        _present(self, validate_alloy_mole_fractions(fractions))
         return self
 
     def _check_ionization_energies_below_band_gap(self) -> Self:
         """Every ionization energy lies below the largest band gap of the medium."""
-        gap = self.E_g.eg if isinstance(self.E_g, ConstantEnergyBandGap) else self.E_g.eg_0
-        for name in ("donor_ionization", "acceptor_ionization"):
-            law = getattr(self, name)
+        # Thin check over the core rule, for the named reason built at import: the material
+        # library builds this class during `import tidy3d`, so the construction path would load
+        # the moved schema at import.
+        from flexcompute.tcad.schema.validation_schema import (
+            IonizationLevelInput,
+            IonizationLevelsInput,
+        )
+        from flexcompute.tcad.validation import validate_ionization_energies
+
+        from tidy3d.em.translate.components import _present
+
+        levels = []
+        for field, law in (
+            ("donor_ionization", self.donor_ionization),
+            ("acceptor_ionization", self.acceptor_ionization),
+        ):
             if law is None:
                 continue
             if isinstance(law, MultiSiteIonization):
-                levels = [
-                    (("sites", k, "level"), f"sites[{k}].level.", site.level)
+                levels += [
+                    IonizationLevelInput(field=field, energy=site.level.energy, site=k)
                     for k, site in enumerate(law.sites)
                 ]
             else:
-                levels = [((), "", law)]
-            for loc, text, level in levels:
-                if level.energy >= gap:
-                    self._raise_validation_error_at_loc(
-                        f"'{name}.{text}energy' is {level.energy!r} eV, which is not below the "
-                        f"band gap of the medium ({gap!r} eV). Ionization energies are in eV.",
-                        name,
-                        *loc,
-                        "energy",
-                    )
+                levels.append(IonizationLevelInput(field=field, energy=law.energy))
+        gap = self.E_g.eg if isinstance(self.E_g, ConstantEnergyBandGap) else self.E_g.eg_0
+        inputs = IonizationLevelsInput(largest_band_gap=gap, levels=levels)
+        _present(self, validate_ionization_energies(inputs))
         return self

@@ -17,7 +17,12 @@ class AbstractBCPlacement(ABC, Tidy3dBaseModel):
 
 
 class StructureBoundary(AbstractBCPlacement):
-    """Placement of boundary conditions on the structure's boundary.
+    """Placement of boundary conditions on the boundary of a structure.
+
+    Notes
+    -----
+    In a charge simulation, a contact placed on a :class:`.ChargeConductorMedium` structure
+    covers every face where the metal meets a semiconductor or an insulator.
 
     Example
     -------
@@ -31,7 +36,11 @@ class StructureBoundary(AbstractBCPlacement):
 
 
 class StructureStructureInterface(AbstractBCPlacement):
-    """Placement of boundary conditions between two structures.
+    """Placement of boundary conditions on the interface between two structures.
+
+    Notes
+    -----
+    The order of the two names does not matter.
 
     Example
     -------
@@ -45,11 +54,16 @@ class StructureStructureInterface(AbstractBCPlacement):
 
 
 class MediumMediumInterface(AbstractBCPlacement):
-    """Placement of boundary conditions between two mediums.
+    """Placement of boundary conditions on every interface between two mediums.
+
+    Notes
+    -----
+    The order of the two names does not matter. The background ``medium`` of the simulation
+    may be one of them.
 
     Example
     -------
-    >>> bc_placement = MediumMediumInterface(mediums=["dieletric", "metal"])
+    >>> bc_placement = MediumMediumInterface(mediums=["dielectric", "metal"])
     """
 
     mediums: tuple[str, str] = Field(
@@ -59,7 +73,7 @@ class MediumMediumInterface(AbstractBCPlacement):
 
 
 class SimulationBoundary(AbstractBCPlacement):
-    """Placement of boundary conditions on the simulation box boundary.
+    """Placement of boundary conditions on the faces of the simulation domain.
 
     Example
     -------
@@ -74,7 +88,8 @@ class SimulationBoundary(AbstractBCPlacement):
 
 
 class StructureSimulationBoundary(AbstractBCPlacement):
-    """Placement of boundary conditions on the simulation box boundary covered by the structure.
+    """Placement of boundary conditions on the part of the simulation domain faces covered by
+    a structure.
 
     Example
     -------

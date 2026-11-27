@@ -1,4 +1,4 @@
-"""Runtime, time-step, Courant, and simulation-size validation for ``Simulation``."""
+"""Runtime, time-step, and Courant behavior for ``Simulation``."""
 
 from __future__ import annotations
 
@@ -22,13 +22,11 @@ from tidy3d.components.monitor import (
 )
 from tidy3d.components.run_time_spec import RunTimeSpec
 from tidy3d.components.source.field import AbstractModeSource
-from tidy3d.config import config
 from tidy3d.constants import C_0
 from tidy3d.exceptions import (
     SetupError,
     Tidy3dError,
 )
-from tidy3d.log import log
 from tidy3d.packaging import (
     _check_tidy3d_extras_available,
     tidy3d_extras,
@@ -55,50 +53,6 @@ def _simple_bc(self: Any) -> tuple[bool, bool, bool]:
             )
         )
     return tuple(simple)
-
-
-def _validate_size(self: Any) -> None:
-    """Ensures the simulation is within size limits before simulation is uploaded."""
-
-    if config.simulation.skip_size_checks:
-        return
-
-    num_domain_cells_excluding_pml = self._num_non_pml_cells()
-    if num_domain_cells_excluding_pml < constants.WARN_SIM_DOMAIN_CELLS_EXCLUDING_PML:
-        log.warning(
-            f"Simulation has {num_domain_cells_excluding_pml} grid cells in the simulation "
-            "domain excluding PML, which is below the recommended "
-            f"{constants.WARN_SIM_DOMAIN_CELLS_EXCLUDING_PML}. Please double-check that the setup "
-            "is intended (for example, units).",
-            custom_loc=["size"],
-        )
-
-    num_comp_cells = self.num_cells / 2 ** (np.sum(np.abs(self.symmetry)))
-    if num_comp_cells > constants.MAX_GRID_CELLS:
-        raise SetupError(
-            f"Simulation has {num_comp_cells:.2e} computational cells, "
-            f"a maximum of {constants.MAX_GRID_CELLS:.2e} are allowed."
-        )
-
-    num_time_steps = self.num_time_steps
-    if num_time_steps > constants.MAX_TIME_STEPS:
-        raise SetupError(
-            f"Simulation has {num_time_steps:.2e} time steps, "
-            f"a maximum of {constants.MAX_TIME_STEPS:.2e} are allowed."
-        )
-    if num_time_steps > constants.WARN_TIME_STEPS:
-        log.warning(
-            f"Simulation has {num_time_steps:.2e} time steps. The 'run_time' may be "
-            "unnecessarily large, unless there are very long-lived resonances.",
-            custom_loc=["run_time"],
-        )
-
-    num_cells_times_steps = num_time_steps * num_comp_cells
-    if num_cells_times_steps > constants.MAX_CELLS_TIMES_STEPS:
-        raise SetupError(
-            f"Simulation has {num_cells_times_steps:.2e} grid cells * time steps, "
-            f"a maximum of {constants.MAX_CELLS_TIMES_STEPS:.2e} are allowed."
-        )
 
 
 @cached_property

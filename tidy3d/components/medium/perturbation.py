@@ -5,9 +5,7 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from typing import TYPE_CHECKING, Any
 
-from pydantic import (
-    Field,
-)
+from pydantic import Field
 
 from tidy3d.components.base import Tidy3dBaseModel
 from tidy3d.components.data.utils import _as_electric_field_components
@@ -18,9 +16,6 @@ from tidy3d.components.parameter_perturbation import (
     PermittivityPerturbation,
 )
 from tidy3d.components.types import TYPE_TAG_STR
-from tidy3d.components.validators import (
-    validate_parameter_perturbation,
-)
 from tidy3d.constants import (
     CONDUCTIVITY,
     EPSILON_0,
@@ -310,18 +305,6 @@ class PerturbationMedium(Medium, AbstractIsotropicPerturbationMedium):
         json_schema_extra={"units": CONDUCTIVITY},
     )
 
-    _permittivity_perturbation_validator = validate_parameter_perturbation(
-        "permittivity_perturbation",
-        "permittivity",
-        allowed_complex=False,
-    )
-
-    _conductivity_perturbation_validator = validate_parameter_perturbation(
-        "conductivity_perturbation",
-        "conductivity",
-        allowed_complex=False,
-    )
-
     def _perturbed_fields(
         self,
         zeros: CustomSpatialDataType,
@@ -459,17 +442,6 @@ class PerturbationPoleResidue(PoleResidue, AbstractIsotropicPerturbationMedium):
         title="Perturbations of Poles",
         description="Perturbations to poles of the model.",
         json_schema_extra={"units": (RADPERSEC, RADPERSEC)},
-    )
-
-    _eps_inf_perturbation_validator = validate_parameter_perturbation(
-        "eps_inf_perturbation",
-        "eps_inf",
-        allowed_complex=False,
-    )
-
-    _poles_perturbation_validator = validate_parameter_perturbation(
-        "poles_perturbation",
-        "poles",
     )
 
     def _perturbed_fields(

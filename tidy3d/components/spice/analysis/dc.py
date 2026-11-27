@@ -22,7 +22,13 @@ ITERATIVE_ONLY_TOLERANCE_FIELDS = ("max_iters", "preconditioner_iterations", "li
 
 class ChargeToleranceSpec(Tidy3dBaseModel):
     """
-    Charge tolerance parameters relevant to multiple simulation analysis types.
+    Tolerances and iteration settings of the charge solver.
+
+    Notes
+    -----
+    The defaults are set for the accelerated solver. See :ref:`charge-accelerated-solver` for
+    guidance on each setting and for troubleshooting. Settings tuned for the legacy solver do
+    not carry over. See :ref:`charge-legacy-migration`.
 
     Example
     -------
@@ -33,71 +39,70 @@ class ChargeToleranceSpec(Tidy3dBaseModel):
     abs_tol: PositiveFloat = Field(
         default=1e10,
         title="Absolute tolerance.",
-        description="Absolute tolerance used as stop criteria when converging towards a solution. "
-        "This is honored by the legacy solver only; on the accelerated (default) solver, "
-        "``rel_tol`` is the effective convergence criterion.",
+        description="Used only by the legacy solver, as the absolute tolerance of its "
+        "nonlinear solve.",
     )
 
     rel_tol: PositiveFloat = Field(
         default=1e-10,
         title="Convergence tolerance.",
-        description="Convergence tolerance of the charge solve. On the accelerated (default) "
-        "solver it is an absolute bound that each normalized Poisson, electron and hole "
-        "equation must meet, and ``abs_tol`` is not used. The legacy solver applies it as the "
-        "relative tolerance, together with ``abs_tol`` as the absolute one.",
+        description="Convergence tolerance. It bounds the normalized residual of each of the "
+        "Poisson, electron and hole equations and is the only convergence criterion. Keep it "
+        "at ``1e-10`` or tighter. A looser value emits a warning and returns an inaccurate "
+        "solution. Small currents such as leakage need ``1e-12`` or tighter. On the legacy "
+        "solver it is the relative tolerance of the nonlinear solve, "
+        "used together with ``abs_tol``.",
     )
 
     max_iters: PositiveInt = Field(
         default=120,
         title="Maximum number of iterations.",
-        description="Indicates the maximum number of iterations to be run. "
-        "The solver will stop either when this maximum of iterations is met "
-        "or when the tolerance criteria has been met. "
-        "This setting configures the iterative linear solver and is ignored when "
-        "``HeatChargeSimulation.linear_solver='direct'``.",
+        description="On the accelerated solver, the iteration limit of the iterative "
+        "linear solver at each nonlinear iteration. It does not limit the nonlinear "
+        "iterations, which ``max_pseudo_steps`` does, and it is ignored by the direct "
+        "linear solver, the default (see ``HeatChargeSimulation.linear_solver``). On the "
+        "legacy solver, the maximum number of nonlinear iterations at each bias point.",
     )
 
     ramp_up_iters: PositiveInt = Field(
         default=1,
         title="Ramp-up iterations.",
-        description="In order to help in start up, quantities such as doping "
-        "are ramped up until they reach their specified value. This parameter "
-        "determines how many of this iterations it takes to reach full values.",
+        description="Number of steps over which the doping is raised to its full value at "
+        "the start of the solve. On the accelerated solver keep the default of 1. Higher "
+        "values generally make convergence worse.",
     )
 
     max_pseudo_steps: PositiveInt = Field(
         default=60,
         title="Maximum pseudo steps.",
-        description="Maximum number of pseudo time steps used per physical step "
-        "in the drift-diffusion solver.",
+        description="Maximum number of nonlinear iterations at each bias point on the "
+        "accelerated solver. Raise it when the residual is still decreasing at the last "
+        "iteration.",
     )
 
     cfl_number: PositiveFloat = Field(
         default=1e9,
         title="CFL number.",
-        description="CFL multiplier used in the drift-diffusion solver. "
-        "Controls the pseudo time step size and acts as the upper bound "
-        "of the adaptive CFL controller.",
+        description="Upper bound of the CFL number, which sets the pseudo-time damping of "
+        "the nonlinear iterations on the accelerated solver. A higher CFL number means less "
+        "damping. Do not set it below the default.",
     )
 
     cfl_min: PositiveFloat | None = Field(
         default=None,
         title="Minimum CFL number.",
-        description="Lower bound of the adaptive CFL controller in the drift-diffusion "
-        "solver. The pseudo-time term is the transport diagonal divided by the CFL, "
-        "so a high CFL reduces the effect of the pseudo-time damping during the "
-        "nonlinear iterations. When ``None`` (default), the solver uses 1. Setting "
-        "``cfl_min`` equal to ``cfl_number`` runs the solver at a constant CFL (no "
-        "adaptive backoff).",
+        description="Lower bound of the CFL number on the accelerated solver. The solver "
+        "adapts the CFL number between ``cfl_min`` and ``cfl_number`` during the nonlinear "
+        "iterations. ``None`` (the default) means 1. Setting ``cfl_min`` equal to "
+        "``cfl_number`` holds the CFL number constant.",
     )
 
     preconditioner_iterations: PositiveInt = Field(
         default=50,
         title="Preconditioner iterations.",
-        description="Maximum number of preconditioner iterations in "
-        "the linear solver of the drift-diffusion solver. "
-        "This setting configures the iterative linear solver and is ignored when "
-        "``HeatChargeSimulation.linear_solver='direct'``.",
+        description="Iteration limit of the preconditioner of the iterative linear solver "
+        "on the accelerated solver. It is ignored by the direct linear solver, the default "
+        "(see ``HeatChargeSimulation.linear_solver``).",
     )
 
     linear_rel_tol: float = Field(
@@ -106,10 +111,10 @@ class ChargeToleranceSpec(Tidy3dBaseModel):
         lt=1,
         title="Linear solver relative tolerance.",
         description="Factor by which the iterative linear solver reduces the residual of "
-        "the linear system at each nonlinear iteration. A smaller value makes each "
-        "nonlinear iteration more accurate and more expensive. "
-        "This setting configures the iterative linear solver and is ignored when "
-        "``HeatChargeSimulation.linear_solver='direct'``.",
+        "the linear system at each nonlinear iteration on the accelerated solver. A smaller "
+        "value makes each nonlinear iteration more accurate and more expensive. It is "
+        "ignored by the direct linear solver, the default (see "
+        "``HeatChargeSimulation.linear_solver``).",
     )
 
     @model_validator(mode="after")
@@ -132,6 +137,19 @@ class ChargeToleranceSpec(Tidy3dBaseModel):
         return self
 
     @model_validator(mode="after")
+    def _warn_loose_rel_tol(self) -> ChargeToleranceSpec:
+        """Warn when ``rel_tol`` is looser than its default."""
+        default = type(self).model_fields["rel_tol"].default
+        if self.rel_tol > default:
+            log.warning(
+                f"'rel_tol' ({self.rel_tol:g}) in 'ChargeToleranceSpec' is looser than the "
+                f"default ({default:g}). The solve may stop before it has converged, which "
+                "can give inaccurate results, particularly for small currents.",
+                log_once=True,
+            )
+        return self
+
+    @model_validator(mode="after")
     def _warn_cfl_min_above_max(self) -> ChargeToleranceSpec:
         """Warn when ``cfl_min`` exceeds ``cfl_number`` (the adaptive-CFL upper bound)."""
         if self.cfl_min is not None and self.cfl_min > self.cfl_number:
@@ -147,22 +165,19 @@ class ChargeToleranceSpec(Tidy3dBaseModel):
 
 class SteadyChargeDCAnalysis(Tidy3dBaseModel):
     """
-    Configures relevant steady-state DC simulation parameters for a charge simulation.
+    Steady-state DC analysis of a charge simulation.
 
     Notes
     -----
-        By default (``temperature=None``) the analysis solves the full non-isothermal
-        system: self-heating and the lattice temperature are solved together.
+        Without ``temperature`` (the default), the lattice temperature is solved together
+        with the charge transport, including the heat the device generates.
 
-        Supplying ``temperature`` instead *prescribes* the lattice temperature. The
-        temperature-dependent physics (mobility, intrinsic carrier concentration, SRH
-        lifetimes, ...) is still evaluated, but the field is held fixed and no thermal
-        solve runs, so there is no feedback from the device onto the temperature. This is
-        the input half of a manual charge -> heat -> charge iteration; the output half is
-        :class:`.SelfHeatingMonitor`.
+        A ``temperature`` field prescribes the lattice temperature instead. The
+        temperature-dependent models are evaluated on it and no thermal solve runs. With a
+        :class:`.SelfHeatingMonitor` on the charge simulation, this lets you alternate
+        between charge and heat simulations yourself.
 
-        For a spatially uniform lattice temperature, use
-        :class:`.IsothermalSteadyChargeDCAnalysis`, which takes a scalar instead.
+        For a uniform lattice temperature, use :class:`.IsothermalSteadyChargeDCAnalysis`.
 
     Example
     -------
@@ -182,40 +197,40 @@ class SteadyChargeDCAnalysis(Tidy3dBaseModel):
     temperature: SpatialDataArray | None = Field(
         default=None,
         title="Prescribed lattice temperature",
-        description="Fixed, spatially varying lattice temperature. When ``None`` (the "
-        "default) the lattice temperature is solved for self-consistently with the "
-        "charge transport. When set, the temperature-dependent physics is evaluated on "
-        "this field, but no thermal solve is performed and the field is never updated. "
-        "Values outside the field's bounding box are clamped to the nearest value on its "
-        "boundary. Requires the accelerated charge solver.",
+        description="Prescribed, spatially varying lattice temperature. When ``None`` (the "
+        "default), the lattice temperature is solved together with the charge transport. "
+        "When set, the temperature-dependent models are evaluated on this field and no "
+        "thermal solve runs. Points outside the field's bounding box take the nearest value "
+        "on its boundary. It requires the accelerated solver.",
         json_schema_extra={"units": KELVIN},
     )
 
     tolerance_settings: ChargeToleranceSpec = Field(
         default=ChargeToleranceSpec(),
         title="Tolerance settings",
-        description="Charge tolerance parameters relevant to multiple simulation analysis types.",
+        description="Tolerances and iteration settings of the charge solver.",
     )
 
     convergence_dv: PositiveFloat = Field(
         default=1.0,
         title="Bias step.",
-        description="Maximum bias step used to aid convergence in DC computations. "
-        "The accelerated solver applies it only to multi-voltage sweeps: where the gap "
-        "between consecutive sweep voltages exceeds `convergence_dv`, intermediate "
-        "warm-start bias points are inserted (and excluded from the output); a "
-        "single-voltage simulation is solved directly. The legacy solver instead ramps "
-        "every requested bias from 0 in `convergence_dv` increments.",
+        description="Largest bias step. On the accelerated solver, the first solve raises "
+        "every contact held at a single voltage from 0 V in steps of at most "
+        "``convergence_dv``, and a simulation with a single voltage is approached in these "
+        "steps too. A sweep starts from 0 V, and where two consecutive points are further "
+        "apart than ``convergence_dv``, intermediate points are solved. The intermediate "
+        "points are left out of the output. The legacy solver ramps every requested bias "
+        "from 0 V in steps of ``convergence_dv``.",
     )
 
     fermi_dirac: bool = Field(
         default=False,
         title="Fermi-Dirac statistics",
-        description="Determines whether Fermi-Dirac statistics are used. When ``False``, "
-        "Boltzmann statistics will be used. This can provide more accurate results in situations "
-        "where very high doping may lead the pseudo-Fermi energy level to approach "
-        "either the conduction or valence energy bands. See :class:`SlotboomBandGapNarrowing` for "
-        "how its narrowing is converted under Fermi-Dirac statistics.",
+        description="Use Fermi-Dirac statistics for the carrier densities. When ``False`` "
+        "(the default), Boltzmann statistics are used. Fermi-Dirac statistics are needed "
+        "where a quasi-Fermi level approaches or enters a band, as in degenerately doped "
+        "regions. See :class:`SlotboomBandGapNarrowing` for how its narrowing is converted "
+        "under Fermi-Dirac statistics.",
     )
 
     @model_validator(mode="before")
@@ -242,19 +257,16 @@ class SteadyChargeDCAnalysis(Tidy3dBaseModel):
 
 class IsothermalSteadyChargeDCAnalysis(SteadyChargeDCAnalysis):
     """
-    Configures relevant Isothermal steady-state DC simulation parameters for a charge simulation.
+    Steady-state DC analysis of a charge simulation at a uniform lattice temperature.
 
     Notes
     -----
-        Narrows the base class's ``temperature`` to a scalar, so a uniform lattice
-        temperature and a prescribed field are mutually exclusive by construction. Like a
-        prescribed field, a uniform temperature runs no thermal solve.
+        No thermal solve runs.
     """
 
     temperature: PositiveFloat = Field(
         default=300,
         title="Temperature",
-        description="Lattice temperature. Assumed constant throughout the device. "
-        "Carriers are assumed to be at thermodynamic equilibrium with the lattice.",
+        description="Uniform lattice temperature. The carriers are at the lattice temperature.",
         json_schema_extra={"units": KELVIN},
     )

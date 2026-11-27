@@ -2,11 +2,6 @@
 
 from __future__ import annotations
 
-import importlib
-from functools import cache
-
-from packaging.version import parse
-
 try:
     from xarray.structure import alignment
 except ImportError:
@@ -22,9 +17,4 @@ except ImportError:  # Python <3.11
     from typing_extensions import Self
 
 
-@cache
-def _package_is_older_than(package: str, version: str) -> bool:
-    return parse(importlib.metadata.version(package)) < parse(version)
-
-
-__all__ = ["Self", "TypeAlias", "_package_is_older_than", "alignment", "np_trapezoid"]
+__all__ = ["Self", "TypeAlias", "alignment", "np_trapezoid"]

@@ -6,12 +6,12 @@ from abc import ABC
 from typing import TYPE_CHECKING
 
 import numpy as np
-from flexcompute.core._migration.em.material.medium.comparison import optical_medium_key
-from flexcompute.core._migration.em.thin_lens.validation import (
+from flexcompute.core.validation import raise_first_error
+from flexcompute.em.material.medium.comparison import optical_medium_key
+from flexcompute.em.thin_lens.validation import (
     validate_lens_geometry,
     validate_num_plane_waves,
 )
-from flexcompute.core.validation import raise_first_error
 from pydantic import Field, PositiveFloat, PositiveInt, field_validator, model_validator
 
 from tidy3d.components.base import Tidy3dBaseModel
@@ -29,7 +29,6 @@ if TYPE_CHECKING:
 
 DEFAULT_THIN_LENS_NUM_PLANE_WAVES = 51
 MAX_THIN_LENS_NUM_PLANE_WAVES = 1000
-MAX_THIN_LENS_SETUP_WORK_UNITS = 1_000_000_000_000
 
 
 class AbstractThinLens(Tidy3dBaseModel, ABC):
@@ -101,7 +100,7 @@ class AbstractThinLens(Tidy3dBaseModel, ABC):
         cls, val: PositiveInt | tuple[PositiveInt, PositiveInt]
     ) -> PositiveInt | tuple[PositiveInt, PositiveInt]:
         """Ensure the angular grid is large enough to sample a circular pupil."""
-        from flexcompute.core._migration.em.thin_lens.schema.thin_lens import (
+        from flexcompute.em.thin_lens.schema.thin_lens import (
             AbstractThinLens as AbstractThinLensSchema,
         )
 
@@ -112,7 +111,7 @@ class AbstractThinLens(Tidy3dBaseModel, ABC):
     @model_validator(mode="after")
     def _validate_lens_geometry(self) -> Self:
         """Validate coupled lens-pupil settings."""
-        from flexcompute.core._migration.em.thin_lens.schema.thin_lens import (
+        from flexcompute.em.thin_lens.schema.thin_lens import (
             AbstractThinLens as AbstractThinLensSchema,
         )
 
@@ -138,14 +137,6 @@ def thin_lens_num_plane_waves_xy(
     if isinstance(num_plane_waves, tuple):
         return num_plane_waves[0], num_plane_waves[1]
     return num_plane_waves, num_plane_waves
-
-
-def thin_lens_pupil_grid_samples(
-    num_plane_waves: PositiveInt | tuple[PositiveInt, PositiveInt],
-) -> int:
-    """Return the square angular-spectrum sample count before circular aperture masking."""
-    num_x, num_y = thin_lens_num_plane_waves_xy(num_plane_waves)
-    return num_x * num_y
 
 
 def validate_thin_lens_adjoint_setup(simulation: Simulation, traced_fields: list[tuple]) -> None:

@@ -9,7 +9,7 @@ from pydantic import field_validator
 from tidy3d.exceptions import ValidationError
 
 from .data_array import DataArray
-from .dataset import AbstractFieldDataset, ScalarFieldDataArray
+from .dataset import AbstractFieldDataset
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -68,19 +68,3 @@ def validate_no_nans(*field_names: str) -> Callable[[Any, ValidationInfo], Any]:
         return val
 
     return no_nans
-
-
-def validate_can_interpolate(
-    *field_names: str,
-) -> Callable[[AbstractFieldDataset], AbstractFieldDataset]:
-    """Make sure the data in ``field_name`` can be interpolated."""
-
-    @field_validator(*field_names)
-    def check_fields_interpolate(val: AbstractFieldDataset) -> AbstractFieldDataset:
-        if isinstance(val, AbstractFieldDataset):
-            for name, data in val.field_components.items():
-                if isinstance(data, ScalarFieldDataArray):
-                    data._interp_validator(name)
-        return val
-
-    return check_fields_interpolate

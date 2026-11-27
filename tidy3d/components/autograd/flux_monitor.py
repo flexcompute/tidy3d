@@ -16,7 +16,7 @@ if TYPE_CHECKING:
 def is_flux_adjoint_helper_name(name: str) -> bool:
     """Whether ``name`` is a hidden flux-adjoint helper monitor's."""
     # The derivatives package loads the schema mirror, which `import tidy3d` must not load.
-    from flexcompute.core._migration.em.derivatives import is_flux_adjoint_helper_name as is_helper
+    from flexcompute.em.derivatives import is_flux_adjoint_helper_name as is_helper
 
     return is_helper(name)
 
@@ -42,7 +42,7 @@ def build_flux_monitor_adjoint_layout(
     monitors: tuple | list,
 ) -> tuple[FluxMonitorAdjointLayout, tuple[FieldMonitor, ...]]:
     """Build the hidden field monitors needed to differentiate stored flux data."""
-    from flexcompute.core._migration.em.derivatives import flux_adjoint_helper_name
+    from flexcompute.em.derivatives import flux_adjoint_helper_name
 
     helper_specs = []
     helper_monitors = []
@@ -56,7 +56,7 @@ def build_flux_monitor_adjoint_layout(
         for surface_index, surface in enumerate(monitor.integration_surfaces):
             helper_name = flux_adjoint_helper_name(flux_index, surface_index)
             helper_names.append(helper_name)
-            surface_signs.append(1 if surface.normal_dir == "+" else -1)
+            surface_signs.append(1 if surface._normal_dir == "+" else -1)
             helper_monitors.append(
                 monitor._make_adjoint_field_monitor(
                     surface=surface,

@@ -5,10 +5,6 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from typing import TYPE_CHECKING, Any, Literal
 
-from flexcompute.core._migration.em.scene.validation import (
-    structure_edge_message,
-    structure_edges_at_simulation_bounds,
-)
 from pydantic import Field, model_validator
 
 from tidy3d.components.base import cached_property
@@ -19,9 +15,7 @@ from tidy3d.components.structure import Structure
 from tidy3d.components.types import TYPE_TAG_STR, LengthUnit, PriorityMode, Symmetry
 from tidy3d.components.validators import (
     _warn_unsupported_traced_argument,
-    assert_objects_in_sim_bounds,
     assert_unique_names,
-    call_wrapped_validator,
 )
 from tidy3d.components.viz import add_ax_if_none, equal_aspect, plot_params_symmetry, plot_scene_3d
 from tidy3d.exceptions import Tidy3dKeyError
@@ -29,7 +23,6 @@ from tidy3d.log import log
 from tidy3d.version import __version__
 
 if TYPE_CHECKING:
-    from tidy3d.compat import Self
     from tidy3d.components.types import Ax, Axis, Bound
     from tidy3d.components.viz import PlotParams
 
@@ -157,36 +150,6 @@ class AbstractSimulation(Box, ABC):
     _warn_traced_center = _warn_unsupported_traced_argument("center")
     _warn_traced_size = _warn_unsupported_traced_argument("size")
 
-    def _structures_not_at_edges(self) -> Self:
-        """Warn if any structures lie at the simulation boundaries."""
-        if not self.structures:
-            return self
-
-        sim_box = Box(size=self.size, center=self.center)
-        with log as consolidated_logger:
-            for istruct in structure_edges_at_simulation_bounds(sim_box.bounds, self.structures):
-                consolidated_logger.warning(
-                    structure_edge_message(istruct),
-                    custom_loc=["structures", istruct],
-                )
-
-        return self
-
-    """ Post-init validators """
-
-    @model_validator(mode="after")
-    def _run_after_validators(self) -> Self:
-        """Run post-init validations in an explicit, dependency-aware order."""
-        call_wrapped_validator(
-            assert_objects_in_sim_bounds, self, "monitors", strict_inequality=True
-        )
-        call_wrapped_validator(assert_objects_in_sim_bounds, self, "structures", error=False)
-        return self
-
-    def _validate_scene(self) -> Self:
-        _ = self.scene
-        return self
-
     def validate_pre_upload(self) -> None:
         """Validate the fully initialized simulation is ok for upload to our servers."""
 
@@ -196,7 +159,10 @@ class AbstractSimulation(Box, ABC):
     def scene(self) -> Scene:
         """Scene instance associated with the simulation."""
 
-        return Scene(
+        # The simulation's facade ran the scene rules on these fields, so the scene skips them.
+        # tests/test_components/test_scene.py::test_every_simulation_facade_runs_the_scene_rules
+        # guards that every simulation facade runs them.
+        return Scene.model_construct(
             medium=self.medium,
             structures=self.structures,
             plot_length_units=self.plot_length_units,
@@ -336,14 +302,7 @@ class AbstractSimulation(Box, ABC):
         bounds = self.bounds
         for source in self.sources:
             ax = source.plot(x=x, y=y, z=z, alpha=alpha, ax=ax, sim_bounds=bounds)
-        ax = Scene._set_plot_bounds(
-            bounds=self.simulation_bounds, ax=ax, x=x, y=y, z=z, hlim=hlim, vlim=vlim
-        )
-        # Add the default axis labels, tick labels, and title
-        ax = Box.add_ax_labels_and_title(
-            ax=ax, x=x, y=y, z=z, plot_length_units=self.plot_length_units
-        )
-        return ax
+        return self._set_plot_bounds_and_labels(ax=ax, x=x, y=y, z=z, hlim=hlim, vlim=vlim)
 
     @equal_aspect
     @add_ax_if_none
@@ -384,14 +343,7 @@ class AbstractSimulation(Box, ABC):
         bounds = self.bounds
         for monitor in self.monitors:
             ax = monitor.plot(x=x, y=y, z=z, alpha=alpha, ax=ax, sim_bounds=bounds)
-        ax = Scene._set_plot_bounds(
-            bounds=self.simulation_bounds, ax=ax, x=x, y=y, z=z, hlim=hlim, vlim=vlim
-        )
-        # Add the default axis labels, tick labels, and title
-        ax = Box.add_ax_labels_and_title(
-            ax=ax, x=x, y=y, z=z, plot_length_units=self.plot_length_units
-        )
-        return ax
+        return self._set_plot_bounds_and_labels(ax=ax, x=x, y=y, z=z, hlim=hlim, vlim=vlim)
 
     @equal_aspect
     @add_ax_if_none
@@ -435,14 +387,24 @@ class AbstractSimulation(Box, ABC):
             sym_box = self._make_symmetry_box(sym_axis=sym_axis)
             plot_params = self._make_symmetry_plot_params(sym_value=sym_value)
             ax = sym_box.plot(x=x, y=y, z=z, ax=ax, **plot_params.to_kwargs())
+        return self._set_plot_bounds_and_labels(ax=ax, x=x, y=y, z=z, hlim=hlim, vlim=vlim)
+
+    def _set_plot_bounds_and_labels(
+        self,
+        ax: Ax,
+        x: float | None = None,
+        y: float | None = None,
+        z: float | None = None,
+        hlim: tuple[float, float] | None = None,
+        vlim: tuple[float, float] | None = None,
+    ) -> Ax:
+        """Set the plot bounds to the simulation bounds and add the default labels and title."""
         ax = Scene._set_plot_bounds(
             bounds=self.simulation_bounds, ax=ax, x=x, y=y, z=z, hlim=hlim, vlim=vlim
         )
-        # Add the default axis labels, tick labels, and title
-        ax = Box.add_ax_labels_and_title(
+        return Box.add_ax_labels_and_title(
             ax=ax, x=x, y=y, z=z, plot_length_units=self.plot_length_units
         )
-        return ax
 
     def _make_symmetry_plot_params(self, sym_value: Symmetry) -> PlotParams:
         """Make PlotParams for symmetry."""

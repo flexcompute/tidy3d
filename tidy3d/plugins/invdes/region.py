@@ -8,12 +8,12 @@ from typing import TYPE_CHECKING, Any, Literal
 import autograd.numpy as anp
 import numpy as np
 from autograd import elementwise_grad, grad
-from flexcompute.core._migration.em.invdes.validation import (
+from flexcompute.core.validation import raise_first_error
+from flexcompute.em.invdes.validation import (
     validate_eps_bound_order,
     validate_eps_bounds_not_below_one,
     validate_ssp_grid,
 )
-from flexcompute.core.validation import raise_first_error
 from pydantic import Field, PositiveFloat, field_validator, model_validator
 
 import tidy3d as td
@@ -78,7 +78,7 @@ class DesignRegion(InvdesBaseModel, abc.ABC):
     @field_validator("eps_bounds")
     @classmethod
     def _validate_ge_one(cls, v: tuple[float, float]) -> tuple[float, float]:
-        from flexcompute.core._migration.em.invdes.schema.region import (
+        from flexcompute.em.invdes.schema.region import (
             TopologyDesignRegion as TopologyDesignRegionSchema,
         )
 
@@ -90,7 +90,7 @@ class DesignRegion(InvdesBaseModel, abc.ABC):
     # evaluate the transformations, which would otherwise report a reversed bound first.
     @model_validator(mode="after")
     def _validate_eps_bounds(self) -> Self:
-        from flexcompute.core._migration.em.invdes.schema.region import (
+        from flexcompute.em.invdes.schema.region import (
             TopologyDesignRegion as TopologyDesignRegionSchema,
         )
 
@@ -183,23 +183,6 @@ class TopologyDesignRegion(DesignRegion):
         title="Uniform",
         description="Axes along which the design should be uniform. By default, the structure "
         "is assumed to be uniform, i.e. invariant, in the z direction.",
-    )
-
-    transformations: tuple[TransformationType, ...] = Field(
-        default=(),
-        title="Transformations",
-        description="Transformations that get applied from first to last on the parameter array."
-        "The end result of the transformations should be the material density of the design region "
-        ". With floating point values between (0, 1), 0 corresponds to the minimum relative "
-        "permittivity and 1 corresponds to the maximum relative permittivity. "
-        "Specific permittivity values given the density array are determined by ``eps_bounds``.",
-    )
-    penalties: tuple[PenaltyType, ...] = Field(
-        default=(),
-        title="Penalties",
-        description="Set of penalties that get evaluated on the material density. Note that the "
-        "penalties are applied after ``transformations`` are applied. Penalty weights can be set "
-        "inside of the penalties directly through the ``.weight`` field.",
     )
 
     override_structure_dl: PositiveFloat | Literal[False] | None = Field(

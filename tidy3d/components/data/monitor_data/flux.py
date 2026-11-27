@@ -3,7 +3,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 import autograd.numpy as np
-from flexcompute.core._migration.em.numerical.raw import (
+from flexcompute.em.numerical.raw import (
     source_normalization as source_normalization_numerics,
 )
 from pydantic import Field

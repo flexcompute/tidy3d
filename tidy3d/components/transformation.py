@@ -7,8 +7,8 @@ from typing import TYPE_CHECKING, Any
 
 import autograd.numpy as np
 from autograd.tracer import isbox
-from flexcompute.core._migration.em.transformation.validation import validate_nonzero_norm
 from flexcompute.core.validation import raise_first_error
+from flexcompute.em.transformation.validation import validate_nonzero_norm
 from pydantic import Field, field_validator
 
 from tidy3d._runtime import always_validate
@@ -129,7 +129,7 @@ class RotationAroundAxis(AbstractRotation):
         # A thin check for field order and performance: as a field error, Pydantic reports it
         # together with the model's other field errors, and the construction path would make
         # every rotation and reflection the geometry helpers build several times slower.
-        from flexcompute.core._migration.em.transformation.schema import (
+        from flexcompute.em.transformation.schema import (
             RotationAroundAxis as RotationAroundAxisSchema,
         )
 
@@ -209,7 +209,7 @@ class ReflectionFromPlane(AbstractReflection):
     @classmethod
     def _validate_normal_nonzero_norm(cls, val: TracedCoordinate) -> TracedCoordinate:
         # A thin check for field order and performance, as ``RotationAroundAxis.axis`` has.
-        from flexcompute.core._migration.em.transformation.schema import (
+        from flexcompute.em.transformation.schema import (
             ReflectionFromPlane as ReflectionFromPlaneSchema,
         )
 

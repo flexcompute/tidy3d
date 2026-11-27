@@ -302,6 +302,14 @@ class MethodOptimize(Method, ABC):
         description="Set the seed used by the optimizers to ensure consistant random number generation.",
     )
 
+    def _force_int(self, next_point: dict[str, Any], parameters: tuple[ParameterType, ...]) -> None:
+        """Round integer proposals and keep them inside their half-open spans."""
+        super()._force_int(next_point, parameters)
+        for param in parameters:
+            if isinstance(param, ParameterInt):
+                low, high = param.span
+                next_point[param.name] = min(max(next_point[param.name], low), high - 1)
+
     def any_to_int_param(self, parameter: ParameterAny) -> dict[int, Any]:
         """Convert ParameterAny object to integers and provide a conversion dict to return"""
 
@@ -314,18 +322,28 @@ class MethodOptimize(Method, ABC):
         param_converter: dict[str, dict[int, Any]],
     ) -> ArgsList:
         """Convert an array of solutions to a list of dicts for function input"""
-        sol_dict_list = [dict(zip(keys, sol)) for sol in solution]
+        sol_dict_list = [
+            {
+                key: value.item() if isinstance(value, np.generic) else value
+                for key, value in zip(keys, sol)
+            }
+            for sol in solution
+        ]
 
         self._handle_param_convert(param_converter, sol_dict_list)
 
         return sol_dict_list
 
     def _handle_param_convert(
-        self, param_converter: dict[str, dict[int, Any]], sol_dict_list: ArgsList
+        self,
+        param_converter: dict[str, dict[int, Any]],
+        sol_dict_list: ArgsList,
+        *,
+        round_indices: bool = True,
     ) -> None:
         for param, convert in param_converter.items():
             for sol in sol_dict_list:
-                if isinstance(sol[param], float):
+                if round_indices and isinstance(sol[param], float):
                     sol[param] = int(round(sol[param], 0))
                 sol[param] = convert[sol[param]]
 
@@ -423,7 +441,7 @@ class MethodBayOpt(MethodOptimize, ABC):
         # Update the sampler with results from random initial solutions
         for next_point, next_out in zip(arg_list, init_output):
             result.append(next_out)
-            self._handle_param_convert(invert_param_converter, [next_point])
+            self._handle_param_convert(invert_param_converter, [next_point], round_indices=False)
             opt.register(params=next_point, target=next_out)
 
         best_fit = max(init_output)
@@ -443,7 +461,7 @@ class MethodBayOpt(MethodOptimize, ABC):
             self._flatten_and_append(aux_out, total_aux_out)
 
             # ParameterAny values in next_point need to be converted back for the optimizer
-            self._handle_param_convert(invert_param_converter, [next_point])
+            self._handle_param_convert(invert_param_converter, [next_point], round_indices=False)
             opt.register(params=next_point, target=next_out[0])
 
             if next_out[0] > best_fit:
@@ -653,9 +671,7 @@ class MethodGenAlg(MethodOptimize, ABC):
                 gene_spaces.append({"low": param.span[0], "high": param.span[1]})
                 gene_types.append(float)
             elif isinstance(param, ParameterInt):
-                gene_spaces.append(
-                    range(param.span[0], param.span[1] + 1)
-                )  # +1 included so as to be inclusive of upper range value
+                gene_spaces.append(range(param.span[0], param.span[1]))
                 gene_types.append(int)
             else:
                 # Designed for str in ParameterAny but may work for anything
@@ -778,6 +794,7 @@ class MethodGenAlg(MethodOptimize, ABC):
         ga_instance = pygad.GA(
             on_fitness=capture_init_pop_fitness,
             num_generations=self.n_generations,
+            keep_elitism=self.keep_elitism,
             num_parents_mating=self.n_parents_mating,
             fitness_func=fitness_function,
             parent_selection_type=self.parent_selection_type,

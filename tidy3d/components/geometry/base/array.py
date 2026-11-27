@@ -16,7 +16,6 @@ from tidy3d.components.types.base import discriminated_union
 from tidy3d.exceptions import (
     AdjointError,
 )
-from tidy3d.log import log
 
 from .core import (
     _TRANSLATION_PATH,
@@ -28,17 +27,12 @@ from .transformed import Transformed
 if TYPE_CHECKING:
     from typing import Self
 
-    from numpy.typing import NDArray
-
     from tidy3d.components.autograd.derivative_terms import ShapeDerivativeContext
     from tidy3d.components.autograd.types import GeometryAdjointSettings
     from tidy3d.components.geometry.utils import GeometryType
     from tidy3d.components.types import (
         Axis,
-        Bound,
-        Coordinate,
         MatrixReal4x4,
-        Shapely,
     )
 
 
@@ -323,169 +317,6 @@ class GeometryArray(Geometry):
         for path in base_transform_paths:
             result[path] = base_transform_gradient
         return result
-
-    @cached_property
-    def bounds(self) -> Bound:
-        """Returns bounding box min and max coordinates.
-
-        Returns
-        -------
-        Tuple[float, float, float], Tuple[float, float, float]
-            Min and max bounds packaged as ``(minx, miny, minz), (maxx, maxy, maxz)``.
-        """
-        return self._geometry_group.bounds
-
-    def intersections_tilted_plane(
-        self,
-        normal: Coordinate,
-        origin: Coordinate,
-        to_2D: MatrixReal4x4,
-        cleanup: bool = True,
-        quad_segs: int | None = None,
-        section_tolerance_2d: bool = False,
-    ) -> list[Shapely]:
-        """Return a list of shapely geometries at the plane specified by normal and origin.
-
-        Parameters
-        ----------
-        normal : Coordinate
-            Vector defining the normal direction to the plane.
-        origin : Coordinate
-            Vector defining the plane origin.
-        to_2D : MatrixReal4x4
-            Transformation matrix to apply to resulting shapes.
-        cleanup : bool = True
-            If True, removes extremely small features from each polygon's boundary.
-        quad_segs : Optional[int] = None
-            Number of segments used to discretize circular shapes. If ``None``, uses
-            high-quality visualization settings.
-        section_tolerance_2d : bool = False
-            See :meth:`Geometry.intersections_tilted_plane`.
-
-        Returns
-        -------
-        List[shapely.geometry.base.BaseGeometry]
-            List of 2D shapes that intersect plane.
-            For more details refer to
-            `Shapely's Documentation <https://shapely.readthedocs.io/en/stable/project.html>`_.
-        """
-        return self._geometry_group.intersections_tilted_plane(
-            normal,
-            origin,
-            to_2D,
-            cleanup=cleanup,
-            quad_segs=quad_segs,
-            section_tolerance_2d=section_tolerance_2d,
-        )
-
-    def intersections_plane(
-        self,
-        x: float | None = None,
-        y: float | None = None,
-        z: float | None = None,
-        cleanup: bool = True,
-        quad_segs: int | None = None,
-        section_tolerance_2d: bool = False,
-    ) -> list[Shapely]:
-        """Returns list of shapely geometries at plane specified by one non-None value of x,y,z.
-
-        Parameters
-        ----------
-        x : float = None
-            Position of plane in x direction, only one of x,y,z can be specified to define plane.
-        y : float = None
-            Position of plane in y direction, only one of x,y,z can be specified to define plane.
-        z : float = None
-            Position of plane in z direction, only one of x,y,z can be specified to define plane.
-        cleanup : bool = True
-            If True, removes extremely small features from each polygon's boundary.
-        quad_segs : Optional[int] = None
-            Number of segments used to discretize circular shapes. If ``None``, uses
-            high-quality visualization settings.
-        section_tolerance_2d : bool = False
-            See :meth:`Geometry.intersections_plane`.
-
-        Returns
-        -------
-        List[shapely.geometry.base.BaseGeometry]
-            List of 2D shapes that intersect plane.
-            For more details refer to
-            `Shapely's Documentation <https://shapely.readthedocs.io/en/stable/project.html>`_.
-        """
-        return self._geometry_group.intersections_plane(
-            x=x,
-            y=y,
-            z=z,
-            cleanup=cleanup,
-            quad_segs=quad_segs,
-            section_tolerance_2d=section_tolerance_2d,
-        )
-
-    def intersects_axis_position(
-        self, axis: int, position: float, section_tolerance_2d: bool = False
-    ) -> bool:
-        """Whether self intersects plane specified by a given position along a normal axis.
-
-        Parameters
-        ----------
-        axis : int = None
-            Axis normal to the plane.
-        position : float = None
-            Position of plane along the normal axis.
-        section_tolerance_2d : bool = False
-            See :meth:`Geometry.intersects_axis_position`.
-
-        Returns
-        -------
-        bool
-            Whether this geometry intersects the plane.
-        """
-        return self._geometry_group.intersects_axis_position(
-            axis, position, section_tolerance_2d=section_tolerance_2d
-        )
-
-    def inside(self, x: NDArray[float], y: NDArray[float], z: NDArray[float]) -> NDArray[bool]:
-        """For input arrays ``x``, ``y``, ``z`` of arbitrary but identical shape, return an array
-        with the same shape which is ``True`` for every point in zip(x, y, z) that is inside the
-        volume of the :class:`Geometry`, and ``False`` otherwise.
-
-        Parameters
-        ----------
-        x : np.ndarray[float]
-            Array of point positions in x direction.
-        y : np.ndarray[float]
-            Array of point positions in y direction.
-        z : np.ndarray[float]
-            Array of point positions in z direction.
-
-        Returns
-        -------
-        np.ndarray[bool]
-            ``True`` for every point that is inside the geometry.
-        """
-        return self._geometry_group.inside(x, y, z)
-
-    def _volume(self, bounds: Bound) -> float:
-        """Returns object's volume within given bounds."""
-        return self._geometry_group._volume(bounds)
-
-    def _surface_area(self, bounds: Bound) -> float:
-        """Returns object's surface area within given bounds."""
-        # Surface area cannot be reliably computed when non-trivial transforms are present
-        if self.transforms is not None:
-            log.warning("Surface area of transformed elements cannot be calculated.")
-            return None
-        # For pure translations, sum surface areas using local bounds for base geometry
-        total_area = 0.0
-        for geom in self._transformed_geometries:
-            # Transform bounds to local coordinate system
-            vertices = np.dot(geom.inverse, Transformed._vertices_from_bounds(bounds))[:3]
-            local_bounds = (tuple(vertices.min(axis=1)), tuple(vertices.max(axis=1)))
-            instance_area = self.geometry.surface_area(local_bounds)
-            if instance_area is None:
-                return None
-            total_area += instance_area
-        return total_area
 
     @cached_property
     def _normal_2dmaterial(self) -> Axis:

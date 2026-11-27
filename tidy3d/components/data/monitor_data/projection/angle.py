@@ -4,6 +4,7 @@ from math import isclose
 
 import autograd.numpy as np
 import xarray as xr
+from flexcompute.em.numerical.raw import field_data as field_data_numerics
 from pydantic import Field
 
 from tidy3d.components.data.data_array import (
@@ -15,7 +16,6 @@ from tidy3d.components.monitor import (
     FieldProjectionAngleMonitor,
     FieldProjectionSurface,
 )
-from tidy3d.exceptions import DataError
 
 from .base import AbstractFieldProjectionData
 
@@ -108,28 +108,7 @@ class FieldProjectionAngleData(AbstractFieldProjectionData):
             Copy of this :class:`.FieldProjectionAngleData` with fields re-projected
             to ``proj_distance``.
         """
-        if self.monitor and not self.monitor.far_field_approx:
-            raise DataError(
-                "Fields projected without invoking the far field approximation "
-                "cannot be re-projected to a new distance."
-            )
-
-        # the phase factor associated with the old distance must be removed
-        r = self.coords_spherical["r"][..., None]
-        old_phase = self.propagation_factor(
-            dist=r, k=self.k[None, None, None, :], is_2d_simulation=self.is_2d_simulation
-        )
-
-        # the phase factor associated with the new distance must be applied
-        new_phase = self.propagation_factor(
-            dist=proj_distance, k=self.k, is_2d_simulation=self.is_2d_simulation
-        )
-
-        # net phase
-        phase = new_phase[None, None, None, :] / old_phase
-
-        # compute updated fields and their coordinates
-        return self.make_renormalized_data(phase, proj_distance)
+        return self._renormalize_far_fields(proj_distance)
 
     @property
     def tangential_dims(self) -> list[str]:
@@ -206,12 +185,14 @@ class FieldProjectionAngleData(AbstractFieldProjectionData):
         :class:`.FieldProjectionAngleDataArray`
             2D slice with theta going from 0 to 2π.
         """
-        slice_phi = field_array.sel(phi=phi, method="nearest")
-        slice_phi = slice_phi.where(slice_phi.theta < np.pi)
+        index = field_data_numerics.nearest_azimuth_index(field_array.phi.values, phi)
+        slice_phi = field_array.isel(phi=index)
         if symmetric:
-            slice_opposite_phi = field_array.sel(phi=phi, method="nearest")
+            slice_opposite_phi = slice_phi
         else:
-            slice_opposite_phi = field_array.sel(phi=phi + np.pi, method="nearest")
+            index = field_data_numerics.nearest_azimuth_index(field_array.phi.values, phi + np.pi)
+            slice_opposite_phi = field_array.isel(phi=index)
+        slice_phi = slice_phi.where(slice_phi.theta < np.pi)
         slice_opposite_phi = slice_opposite_phi.where(slice_opposite_phi.theta > 0)
         slice_opposite_phi = slice_opposite_phi.assign_coords(
             theta=(2 * np.pi - slice_opposite_phi.theta)

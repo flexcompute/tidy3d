@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable as _Callable
 from collections.abc import Sequence as _Sequence
 from os import PathLike as _PathLike
 from typing import Any as _Any
@@ -32,6 +33,9 @@ from tidy3d.components.geometry.base import Box as _Box
 from tidy3d.components.grid.grid import Grid as _Grid
 from tidy3d.components.types import (
     ArrayFloat2D as _ArrayFloat2D,
+)
+from tidy3d.components.types import (
+    Axis as _Axis,
 )
 from tidy3d.components.types import (
     BoundOptional as _BoundOptional,
@@ -87,11 +91,13 @@ from .projection import (
 # Register concrete classes after package imports so helper annotations remain
 # resolvable without importing model modules from one another at runtime.
 _algebra_methods.ArrayFloat2D = _ArrayFloat2D
+_algebra_methods.Callable = _Callable
 _algebra_methods.DataArray = DataArray
 _algebra_methods.ElectromagneticFieldData = ElectromagneticFieldData
 _algebra_methods.FieldData = FieldData
 _algebra_methods.ModeData = ModeData
 _algebra_methods.ModeSolverData = ModeSolverData
+_grid_methods.Axis = _Axis
 _grid_methods.BoundOptional = _BoundOptional
 _grid_methods.Coords1D = Coords1D
 _grid_methods.ElectromagneticFieldData = ElectromagneticFieldData

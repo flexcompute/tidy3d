@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from flexcompute.core._migration.em.numerical.raw import projections as projection_numerics
+from flexcompute.em.numerical.raw import projections as projection_numerics
 
 from tidy3d.plugins.autograd.constants import BETA_DEFAULT, ETA_DEFAULT
 

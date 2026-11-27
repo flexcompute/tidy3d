@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 from tidy3d.components.base import Tidy3dBaseModel
 from tidy3d.components.boundary import BroadbandModeABCFitterParam, BroadbandModeABCSpec
 from tidy3d.components.data.index import SimulationDataMap
@@ -616,6 +618,24 @@ def set_logging_level(level: str) -> None:
     )
 
 
+if TYPE_CHECKING:
+    from .material_library.charge_material_library import charge_material_library
+
+
+def __getattr__(name: str) -> object:
+    # The charge library builds its media on first access, so `import tidy3d` does not pay for them.
+    if name == "charge_material_library":
+        from .material_library.charge_material_library import charge_material_library
+
+        globals()[name] = charge_material_library
+        return charge_material_library
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def __dir__() -> list[str]:
+    return sorted({*globals(), "charge_material_library"})
+
+
 log.info(f"Using client version: {__version__}")
 
 Transformed.model_rebuild()
@@ -1102,6 +1122,7 @@ __all__ = [
     "VolumetricAveraging",
     "YeeGrid",
     "__version__",
+    "charge_material_library",
     "config",
     "frequencies",
     "inf",

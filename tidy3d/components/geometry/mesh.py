@@ -8,7 +8,15 @@ from typing import TYPE_CHECKING, Any, ClassVar
 import numpy as np
 from autograd import numpy as anp
 from autograd.tracer import isbox
-from flexcompute.geometry.mesh import repair_mesh
+from flexcompute.geometry.mesh import (
+    height_grid_mesh,
+    load_stl_triangles,
+    repair_mesh,
+    triangles_from_vertices_faces,
+    trimesh_from_triangles,
+    write_stl,
+)
+from flexcompute.geometry.mesh import subdivide_faces as _subdivide_faces
 from pydantic import Field, field_validator
 
 from tidy3d._optional_imports import verify_packages_import
@@ -24,12 +32,12 @@ from tidy3d.components.data.data_array import (
 from tidy3d.components.data.dataset_base import TriangleMeshDataset
 from tidy3d.components.data.registry import DATA_ARRAY_MAP
 from tidy3d.components.viz.axes_utils import add_ax_if_none, equal_aspect
-from tidy3d.constants import fp_eps, inf
+from tidy3d.constants import fp_eps
 from tidy3d.exceptions import AdjointError, DataError, ValidationError
 from tidy3d.log import log
 
 from . import base
-from .base.core import _TRANSLATION_PATH
+from .base.core import _TRANSLATION_PATH, at_core
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -42,7 +50,7 @@ if TYPE_CHECKING:
     from tidy3d.components.autograd import AutogradFieldMap
     from tidy3d.components.autograd.derivative_terms import ShapeDerivativeContext
     from tidy3d.components.autograd.types import GeometryAdjointSettings
-    from tidy3d.components.types import Ax, Bound, Coordinate, MatrixReal4x4, Shapely
+    from tidy3d.components.types import Ax
     from tidy3d.em.translate.sample_sets import SamplingContext, SurfaceSampleSet
 
 AREA_SIZE_THRESHOLD = 1e-36
@@ -61,69 +69,6 @@ def _warn_if_slow_ray_backend(mesh: Trimesh) -> None:
             "Embree backend with 'pip install embreex' to accelerate point-in-mesh queries.",
             log_once=True,
         )
-
-
-# Ray directions of the point-in-mesh test: close to each axis in turn. A ray close to an axis has a long,
-# thin bounding box, so trimesh's candidate search only meets the triangles in line with it, where its
-# default oblique ray meets tens of thousands on a large, flat, finely meshed surface (about 1 MB per
-# point). The rays are tilted by about 0.07 deg rather than exactly axis-aligned because axis-aligned
-# geometry has faces and edges in axis-parallel planes: a ray lying in such a plane has a degenerate hit
-# test and gives an inconclusive crossing count (an L-shaped prism with grid-aligned points is enough to
-# see it).
-_POINT_IN_MESH_DIRECTIONS = np.array(
-    [[1.0, 1.3e-3, 0.7e-3], [0.7e-3, 1.0, 1.3e-3], [1.3e-3, 0.7e-3, 1.0]]
-)
-_POINT_IN_MESH_DIRECTIONS /= np.linalg.norm(_POINT_IN_MESH_DIRECTIONS, axis=1, keepdims=True)
-# points per ray batch, and per batch of the final ``trimesh`` fallback (about 1 MB of candidates each)
-_POINT_IN_MESH_BATCH = 50_000
-_POINT_IN_MESH_FALLBACK_BATCH = 250
-
-
-def _crossing_parity(
-    mesh: Trimesh, points: np.ndarray, direction: np.ndarray
-) -> tuple[np.ndarray, np.ndarray]:
-    """Inside flag and whether it is conclusive, from rays cast both ways along ``direction``.
-
-    Both rays of a point cross the closed surface an odd number of times from the inside and an even number
-    from the outside, so a disagreement means a ray hit an edge or vertex. A ray that hits nothing proves
-    the point outside.
-    """
-    count = len(points)
-    _, ray_index, _ = mesh.ray.intersects_location(
-        np.vstack((points, points)),
-        np.vstack((np.tile(direction, (count, 1)), np.tile(-direction, (count, 1)))),
-        multiple_hits=True,
-    )
-    hits = np.bincount(ray_index, minlength=2 * count).reshape(2, count)
-    odd = hits % 2 == 1
-    agree = odd[0] == odd[1]
-    return odd[0] & agree, agree | (hits == 0).any(axis=0)
-
-
-def _contains_points(mesh: Trimesh, points: np.ndarray) -> np.ndarray:
-    """``mesh.contains(points)`` for ``(N, 3)`` points, with memory bounded for dense, flat meshes.
-
-    Only trimesh's pure-Python ray backend needs this; other backends (Embree) keep their own ``contains``.
-    Each point is settled by the first direction of ``_POINT_IN_MESH_DIRECTIONS`` along which its rays are
-    conclusive. Points that stay inconclusive in every direction use ``mesh.contains`` in small batches.
-    """
-    if type(mesh.ray).__module__ != _TRIMESH_PYTHON_RAY_BACKEND:
-        return mesh.contains(points)
-    contains = np.zeros(len(points), dtype=bool)
-    lower, upper = mesh.bounds
-    pending = np.flatnonzero(np.all((points >= lower) & (points <= upper), axis=1))
-    for direction in _POINT_IN_MESH_DIRECTIONS:
-        inconclusive = []
-        for start in range(0, pending.size, _POINT_IN_MESH_BATCH):
-            batch = pending[start : start + _POINT_IN_MESH_BATCH]
-            inside, conclusive = _crossing_parity(mesh, points[batch], direction)
-            contains[batch[conclusive]] = inside[conclusive]
-            inconclusive.append(batch[~conclusive])
-        pending = np.concatenate(inconclusive) if inconclusive else pending
-    for start in range(0, pending.size, _POINT_IN_MESH_FALLBACK_BATCH):
-        batch = pending[start : start + _POINT_IN_MESH_FALLBACK_BATCH]
-        contains[batch] = mesh.contains(points[batch])
-    return contains
 
 
 # canonical adjoint sample-set key for the triangle-mesh surface samples
@@ -169,29 +114,20 @@ class TriangleMesh(base.Geometry, ABC):
     @verify_packages_import(["trimesh"])
     def fix_winding(self) -> TriangleMesh:
         """Try to fix winding in the mesh."""
-        import trimesh
-
-        mesh = TriangleMesh._triangles_to_trimesh(self.mesh_dataset.surface_mesh)
-        trimesh.repair.fix_winding(mesh)
-        return TriangleMesh.from_trimesh(mesh)
+        triangles = get_static(self.mesh_dataset.surface_mesh.data)
+        return TriangleMesh.from_triangles(repair_mesh(triangles, "winding"))
 
     @verify_packages_import(["trimesh"])
     def fill_holes(self) -> TriangleMesh:
         """Try to fill holes in the mesh. Can be used to repair non-watertight meshes."""
-        import trimesh
-
-        mesh = TriangleMesh._triangles_to_trimesh(self.mesh_dataset.surface_mesh)
-        trimesh.repair.fill_holes(mesh)
-        return TriangleMesh.from_trimesh(mesh)
+        triangles = get_static(self.mesh_dataset.surface_mesh.data)
+        return TriangleMesh.from_triangles(repair_mesh(triangles, "holes"))
 
     @verify_packages_import(["trimesh"])
     def fix_normals(self) -> TriangleMesh:
         """Try to fix normals to be consistent and outward-facing."""
-        import trimesh
-
-        mesh = TriangleMesh._triangles_to_trimesh(self.mesh_dataset.surface_mesh)
-        trimesh.repair.fix_normals(mesh)
-        return TriangleMesh.from_trimesh(mesh)
+        triangles = get_static(self.mesh_dataset.surface_mesh.data)
+        return TriangleMesh.from_triangles(repair_mesh(triangles, "normals"))
 
     @classmethod
     @verify_packages_import(["trimesh"])
@@ -232,37 +168,20 @@ class TriangleMesh(base.Geometry, ABC):
         Union[:class:`.TriangleMesh`, :class:`.GeometryGroup`]
             The geometry or geometry group from the file.
         """
-        import trimesh
-
-        from tidy3d.components.types.third_party import TrimeshType
-
-        def process_single(mesh: TrimeshType) -> TriangleMesh:
-            """Process a single 'trimesh.Trimesh' using scale and origin."""
-            mesh.apply_scale(scale)
-            mesh.apply_translation(origin)
-            return cls.from_trimesh(mesh, remove_degenerate_faces=remove_degenerate_faces)
-
-        scene = trimesh.load(filename, **kwargs)
-        meshes = []
-        if isinstance(scene, trimesh.Trimesh):
-            meshes = [scene]
-        elif isinstance(scene, trimesh.Scene):
-            meshes = scene.dump()
-        else:
-            raise ValidationError(
-                "Invalid trimesh type in file. Supported types are 'trimesh.Trimesh' "
-                "and 'trimesh.Scene'."
-            )
-
+        try:
+            solids, grouped = load_stl_triangles(filename, scale=scale, origin=origin, **kwargs)
+        except TypeError as error:
+            raise ValidationError(str(error)) from None
         if solid_index is None:
-            if isinstance(scene, trimesh.Trimesh):
-                return process_single(scene)
-            if isinstance(scene, trimesh.Scene):
-                geoms = [process_single(mesh) for mesh in meshes]
-                return base.GeometryGroup(geometries=geoms)
-
-        if solid_index < len(meshes):
-            return process_single(meshes[solid_index])
+            meshes = [
+                cls.from_triangles(triangles, remove_degenerate_faces=remove_degenerate_faces)
+                for triangles in solids
+            ]
+            return base.GeometryGroup(geometries=meshes) if grouped else meshes[0]
+        if solid_index < len(solids):
+            return cls.from_triangles(
+                solids[solid_index], remove_degenerate_faces=remove_degenerate_faces
+            )
         raise ValidationError("No solid found at 'solid_index' in the stl file.")
 
     @verify_packages_import(["trimesh"])
@@ -281,11 +200,7 @@ class TriangleMesh(base.Geometry, ABC):
         binary : bool = True
             Whether to write binary STL. Set False for ASCII STL.
         """
-        triangles = get_static(self.mesh_dataset.surface_mesh.data)
-        mesh = self._triangles_to_trimesh(triangles)
-
-        file_type = "stl" if binary else "stl_ascii"
-        mesh.export(file_obj=filename, file_type=file_type)
+        write_stl(get_static(self.mesh_dataset.surface_mesh.data), filename, binary=binary)
 
     @classmethod
     @verify_packages_import(["trimesh"])
@@ -371,8 +286,6 @@ class TriangleMesh(base.Geometry, ABC):
             The custom surface mesh geometry given by the vertices and faces provided.
 
         """
-        import trimesh
-
         vertices = np.array(vertices)
         faces = np.array(faces)
         if len(vertices.shape) != 2 or vertices.shape[1] != 3:
@@ -382,7 +295,7 @@ class TriangleMesh(base.Geometry, ABC):
         if len(faces.shape) != 2 or faces.shape[1] != 3:
             raise ValidationError(f"Provided 'faces' must be an M x 3 array, given {faces.shape}.")
         return cls.from_triangles(
-            trimesh.Trimesh(vertices, faces).triangles,
+            triangles_from_vertices_faces(vertices, faces),
             remove_degenerate_faces=remove_degenerate_faces,
         )
 
@@ -392,13 +305,8 @@ class TriangleMesh(base.Geometry, ABC):
         cls, triangles: NDArray
     ) -> Trimesh:  # -> We need to get this out of the classes and into functional methods operating on a class (maybe still referenced to the class)
         """Convert an (N, 3, 3) numpy array of triangles to a ``trimesh.Trimesh``."""
-        import trimesh
-
-        # ``triangles`` may contain autograd ``ArrayBox`` entries when differentiating
-        # geometry parameters. ``trimesh`` expects plain ``float`` values, so strip any
-        # tracing information before constructing the mesh.
-        triangles = get_static(anp.array(triangles))
-        return trimesh.Trimesh(**trimesh.triangles.to_kwargs(triangles))
+        # ``triangles`` may carry autograd tracers; trimesh takes the values.
+        return trimesh_from_triangles(get_static(anp.array(triangles)))
 
     @classmethod
     def from_height_grid(
@@ -434,94 +342,11 @@ class TriangleMesh(base.Geometry, ABC):
         TriangleMesh
             The resulting TriangleMesh geometry object.
         """
-
-        x_coords = grid[0]
-        y_coords = grid[1]
-
-        nx = len(x_coords)
-        ny = len(y_coords)
-        nt = nx * ny
-
-        x_mesh, y_mesh = np.meshgrid(x_coords, y_coords, indexing="ij")
-
-        sign = 1
-        if direction == "-":
-            sign = -1
-
-        flat_height = np.ravel(height)
-        if flat_height.shape[0] != nt:
-            raise ValueError(
-                f"Shape of flattened height array {flat_height.shape} does not match "
-                f"the number of grid points {nt}."
-            )
-
-        if np.any(flat_height < 0):
-            raise ValueError("All height values must be non-negative.")
-
-        max_h = np.max(flat_height)
-        min_h_clip = fp_eps * max_h
-        flat_height = np.clip(flat_height, min_h_clip, inf)
-
-        vertices_raw_list = [
-            [np.ravel(x_mesh), np.ravel(y_mesh), base + sign * flat_height],  # Alpha surface
-            [np.ravel(x_mesh), np.ravel(y_mesh), base * np.ones(nt)],
-        ]
-
-        if direction == "-":
-            vertices_raw_list = vertices_raw_list[::-1]
-
-        vertices = np.hstack(vertices_raw_list).T
-        vertices = np.roll(vertices, shift=axis - 2, axis=1)
-
-        q0 = (np.arange(nx - 1)[:, None] * ny + np.arange(ny - 1)[None, :]).ravel()
-        q1 = (np.arange(1, nx)[:, None] * ny + np.arange(ny - 1)[None, :]).ravel()
-        q2 = (np.arange(1, nx)[:, None] * ny + np.arange(1, ny)[None, :]).ravel()
-        q3 = (np.arange(nx - 1)[:, None] * ny + np.arange(1, ny)[None, :]).ravel()
-
-        q0_b = nt + q0
-        q1_b = nt + q1
-        q2_b = nt + q2
-        q3_b = nt + q3
-
-        top_quads = np.stack((q0, q1, q2, q3), axis=-1)
-        bottom_quads = np.stack((q0_b, q3_b, q2_b, q1_b), axis=-1)
-
-        s1_q0 = (0 * ny + np.arange(ny - 1)).ravel()
-        s1_q1 = (0 * ny + np.arange(1, ny)).ravel()
-        s1_q2 = (nt + 0 * ny + np.arange(1, ny)).ravel()
-        s1_q3 = (nt + 0 * ny + np.arange(ny - 1)).ravel()
-        side1_quads = np.stack((s1_q0, s1_q1, s1_q2, s1_q3), axis=-1)
-
-        s2_q0 = ((nx - 1) * ny + np.arange(ny - 1)).ravel()
-        s2_q1 = (nt + (nx - 1) * ny + np.arange(ny - 1)).ravel()
-        s2_q2 = (nt + (nx - 1) * ny + np.arange(1, ny)).ravel()
-        s2_q3 = ((nx - 1) * ny + np.arange(1, ny)).ravel()
-        side2_quads = np.stack((s2_q0, s2_q1, s2_q2, s2_q3), axis=-1)
-
-        s3_q0 = (np.arange(nx - 1) * ny + 0).ravel()
-        s3_q1 = (nt + np.arange(nx - 1) * ny + 0).ravel()
-        s3_q2 = (nt + np.arange(1, nx) * ny + 0).ravel()
-        s3_q3 = (np.arange(1, nx) * ny + 0).ravel()
-        side3_quads = np.stack((s3_q0, s3_q1, s3_q2, s3_q3), axis=-1)
-
-        s4_q0 = (np.arange(nx - 1) * ny + ny - 1).ravel()
-        s4_q1 = (np.arange(1, nx) * ny + ny - 1).ravel()
-        s4_q2 = (nt + np.arange(1, nx) * ny + ny - 1).ravel()
-        s4_q3 = (nt + np.arange(nx - 1) * ny + ny - 1).ravel()
-        side4_quads = np.stack((s4_q0, s4_q1, s4_q2, s4_q3), axis=-1)
-
-        all_quads = np.vstack(
-            (top_quads, bottom_quads, side1_quads, side2_quads, side3_quads, side4_quads)
+        vertices, faces = height_grid_mesh(
+            axis, direction, base, grid, height, minimum_height_ratio=fp_eps
         )
-
-        triangles_list = [
-            np.stack((all_quads[:, 0], all_quads[:, 1], all_quads[:, 3]), axis=-1),
-            np.stack((all_quads[:, 3], all_quads[:, 1], all_quads[:, 2]), axis=-1),
-        ]
-        tri_faces = np.vstack(triangles_list)
-
         return cls.from_vertices_faces(
-            vertices=vertices, faces=tri_faces, remove_degenerate_faces=remove_degenerate_faces
+            vertices=vertices, faces=faces, remove_degenerate_faces=remove_degenerate_faces
         )
 
     @classmethod
@@ -590,13 +415,16 @@ class TriangleMesh(base.Geometry, ABC):
             remove_degenerate_faces=remove_degenerate_faces,
         )
 
-    @cached_property
+    @property
+    @at_core
     @verify_packages_import(["trimesh"])
-    def trimesh(
-        self,
-    ) -> Trimesh:  # -> We need to get this out of the classes and into functional methods operating on a class (maybe still referenced to the class)
-        """A ``trimesh.Trimesh`` object representing the custom surface mesh geometry."""
-        return self._triangles_to_trimesh(self.triangles)
+    def trimesh(self) -> Trimesh:
+        """The ``trimesh.Trimesh`` that core keeps for this mesh's triangles.
+
+        Every geometry built on the same triangle buffer shares this object, so treat it
+        as read-only.
+        """
+        return self._core.trimesh
 
     @cached_property
     def triangles(self) -> np.ndarray:
@@ -605,155 +433,7 @@ class TriangleMesh(base.Geometry, ABC):
             raise DataError("Can't get triangles as 'mesh_dataset' is None.")
         return np.asarray(get_static(self.mesh_dataset.surface_mesh.data))
 
-    def _surface_area(self, bounds: Bound) -> float:
-        """Returns object's surface area within given bounds."""
-        # currently ignores bounds
-        return self.trimesh.area
-
-    def _volume(self, bounds: Bound) -> float:
-        """Returns object's volume within given bounds."""
-        # currently ignores bounds
-        return self.trimesh.volume
-
-    @cached_property
-    def bounds(self) -> Bound:
-        """Returns bounding box min and max coordinates.
-
-        Returns
-        -------
-        tuple[float, float, float], tuple[float, float float]
-            Min and max bounds packaged as ``(minx, miny, minz), (maxx, maxy, maxz)``.
-        """
-        if self.mesh_dataset is None:
-            return ((-inf, -inf, -inf), (inf, inf, inf))
-        return self.trimesh.bounds
-
-    def intersections_tilted_plane(
-        self,
-        normal: Coordinate,
-        origin: Coordinate,
-        to_2D: MatrixReal4x4,
-        cleanup: bool = True,
-        quad_segs: int | None = None,
-        section_tolerance_2d: bool = False,
-    ) -> list[Shapely]:
-        """Return a list of shapely geometries at the plane specified by normal and origin.
-
-        Parameters
-        ----------
-        normal : Coordinate
-            Vector defining the normal direction to the plane.
-        origin : Coordinate
-            Vector defining the plane origin.
-        to_2D : MatrixReal4x4
-            Transformation matrix to apply to resulting shapes.
-        cleanup : bool = True
-            If True, removes extremely small features from each polygon's boundary.
-        quad_segs : Optional[int] = None
-            Number of segments used to discretize circular shapes. Not used for TriangleMesh.
-        section_tolerance_2d : bool = False
-            See :meth:`tidy3d.components.geometry.base.Geometry.intersections_tilted_plane`.
-
-        Returns
-        -------
-        list[shapely.geometry.base.BaseGeometry]
-            List of 2D shapes that intersect plane.
-            For more details refer to
-            `Shapely's Documentation <https://shapely.readthedocs.io/en/stable/project.html>`_.
-        """
-        section = self.trimesh.section(plane_origin=origin, plane_normal=normal)
-        if section is None:
-            return []
-        path, _ = section.to_2D(to_2D=to_2D)
-        return path.polygons_full
-
-    def intersections_plane(
-        self,
-        x: float | None = None,
-        y: float | None = None,
-        z: float | None = None,
-        cleanup: bool = True,
-        quad_segs: int | None = None,
-        section_tolerance_2d: bool = False,
-    ) -> list[Shapely]:
-        """Returns list of shapely geometries at plane specified by one non-None value of x,y,z.
-
-        Parameters
-        ----------
-        x : float = None
-            Position of plane in x direction, only one of x,y,z can be specified to define plane.
-        y : float = None
-            Position of plane in y direction, only one of x,y,z can be specified to define plane.
-        z : float = None
-            Position of plane in z direction, only one of x,y,z can be specified to define plane.
-        cleanup : bool = True
-            If True, removes extremely small features from each polygon's boundary.
-        quad_segs : Optional[int] = None
-            Number of segments used to discretize circular shapes. Not used for TriangleMesh.
-        section_tolerance_2d : bool = False
-            See :meth:`tidy3d.components.geometry.base.Geometry.intersections_plane`.
-
-        Returns
-        -------
-        list[shapely.geometry.base.BaseGeometry]
-            List of 2D shapes that intersect plane.
-            For more details refer to
-            `Shapely's Documentaton <https://shapely.readthedocs.io/en/stable/project.html>`_.
-        """
-
-        if self.mesh_dataset is None:
-            return []
-
-        axis, position = self.parse_xyz_kwargs(x=x, y=y, z=z)
-
-        origin = self.unpop_axis(position, (0, 0), axis=axis)
-        normal = self.unpop_axis(1, (0, 0), axis=axis)
-
-        mesh = self.trimesh
-
-        try:
-            section = mesh.section(plane_origin=origin, plane_normal=normal)
-
-            if section is None:
-                return []
-
-            # homogeneous transformation matrix to map to xy plane
-            mapping = np.eye(4)
-
-            # translate to origin
-            mapping[3, :3] = -np.array(origin)
-
-            # permute so normal is aligned with z axis
-            # and (y, z), (x, z), resp. (x, y) are aligned with (x, y)
-            identity = np.eye(3)
-            permutation = self.unpop_axis(identity[2], identity[0:2], axis=axis)
-            mapping[:3, :3] = np.array(permutation).T
-
-            section2d, _ = section.to_2D(to_2D=mapping)
-            return list(section2d.polygons_full)
-
-        except ValueError as e:
-            if not mesh.is_watertight:
-                log.warning(
-                    "Unable to compute 'TriangleMesh.intersections_plane' "
-                    "because the mesh was not watertight. Using bounding box instead. "
-                    "This may be overly strict; consider using 'TriangleMesh.fill_holes' "
-                    "to repair the non-watertight mesh."
-                )
-            else:
-                log.warning(
-                    "Unable to compute 'TriangleMesh.intersections_plane'. "
-                    "Using bounding box instead."
-                )
-            log.warning(f"Error encountered: {e}")
-            return self.bounding_box.intersections_plane(
-                x=x,
-                y=y,
-                z=z,
-                cleanup=cleanup,
-                section_tolerance_2d=section_tolerance_2d,
-            )
-
+    @at_core
     def inside(self, x: NDArray, y: NDArray, z: NDArray) -> np.ndarray[bool]:
         """For input arrays ``x``, ``y``, ``z`` of arbitrary but identical shape, return an array
         with the same shape which is ``True`` for every point in zip(x, y, z) that is inside the
@@ -774,14 +454,8 @@ class TriangleMesh(base.Geometry, ABC):
             ``True`` for every point that is inside the geometry.
         """
 
-        arrays = tuple(map(np.array, (x, y, z)))
-        self._ensure_equal_shape(*arrays)
-        arrays_flat = map(np.ravel, arrays)
-        arrays_stacked = np.stack(tuple(arrays_flat), axis=-1)
-        mesh = self.trimesh
-        _warn_if_slow_ray_backend(mesh)
-        inside = _contains_points(mesh, arrays_stacked)
-        return inside.reshape(arrays[0].shape)
+        _warn_if_slow_ray_backend(self.trimesh)
+        return self._core.inside(x, y, z)
 
     @equal_aspect
     @add_ax_if_none
@@ -1498,29 +1172,7 @@ class TriangleMesh(base.Geometry, ABC):
     @staticmethod
     def subdivide_faces(vertices: NDArray, faces: NDArray) -> tuple[np.ndarray, np.ndarray]:
         """Uniformly subdivide each triangular face by inserting edge midpoints."""
-
-        midpoint_cache: dict[tuple[int, int], int] = {}
-        verts_list = [np.asarray(v, dtype=float) for v in vertices]
-
-        def midpoint(i: int, j: int) -> int:
-            key = (i, j) if i < j else (j, i)
-            if key in midpoint_cache:
-                return midpoint_cache[key]
-            vm = 0.5 * (verts_list[i] + verts_list[j])
-            verts_list.append(vm)
-            idx = len(verts_list) - 1
-            midpoint_cache[key] = idx
-            return idx
-
-        new_faces: list[tuple[int, int, int]] = []
-        for tri in faces:
-            a = midpoint(tri[0], tri[1])
-            b = midpoint(tri[1], tri[2])
-            c = midpoint(tri[2], tri[0])
-            new_faces.extend(((tri[0], a, c), (tri[1], b, a), (tri[2], c, b), (a, b, c)))
-
-        verts_arr = np.asarray(verts_list, dtype=float)
-        return verts_arr, np.asarray(new_faces, dtype=int)
+        return _subdivide_faces(vertices, faces)
 
     @staticmethod
     def _triangle_tangent_basis(
@@ -1551,7 +1203,7 @@ class TriangleMesh(base.Geometry, ABC):
 
 
 def repair_mesh_dataset(
-    mesh_dataset: TriangleMeshDataset, repair: Literal["degenerate"]
+    mesh_dataset: TriangleMeshDataset, repair: Literal["degenerate", "winding", "holes", "normals"]
 ) -> TriangleMeshDataset:
     """Return ``mesh_dataset`` with its triangles repaired by the core ``repair_mesh``.
 

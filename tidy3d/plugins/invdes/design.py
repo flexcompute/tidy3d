@@ -7,9 +7,9 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
-from flexcompute.core._migration.em.invdes.validation import validate_multi_mirror_symmetry
-from flexcompute.core._migration.em.numerical.raw.symmetry import resolve_mirror_symmetry
 from flexcompute.core.validation import raise_first_error
+from flexcompute.em.invdes.validation import validate_multi_mirror_symmetry
+from flexcompute.em.numerical.raw.symmetry import resolve_mirror_symmetry
 from pydantic import Field, field_validator, model_validator
 
 import tidy3d as td
@@ -200,7 +200,12 @@ class InverseDesign(AbstractInverseDesign):
     @staticmethod
     def _validate_metric_data(expr: ExpressionType, simulation: td.Simulation) -> None:
         """Validate that expression can be evaluated and returns a real scalar."""
-        data = generate_validation_data(expr)
+        monitor_freqs = {
+            monitor.name: monitor.freqs
+            for monitor in simulation.monitors
+            if isinstance(monitor, (td.ModeMonitor, td.ModeSolverMonitor))
+        }
+        data = generate_validation_data(expr, monitor_freqs=monitor_freqs)
         try:
             result = expr(data)
         except Exception as e:

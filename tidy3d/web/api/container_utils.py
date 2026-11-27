@@ -46,45 +46,6 @@ def _make_task_name_factory(flat: dict[str, Any]) -> Callable[[tuple[Any, ...]],
     return _next_task_name
 
 
-def _flatten_container_internal(
-    node: Any,
-    *,
-    is_leaf: Callable[[Any], bool],
-    validate_dict_key: Callable[[Any], None] | None,
-    leaf_id: Callable[[tuple[Any, ...], Any], str] | None,
-    sequence_builder: Callable[[list[Any]], Any],
-    preserve_list_kind: bool,
-) -> tuple[dict[str, Any], Any]:
-    """Shared recursive flattener used by generic and batch-specific container walkers."""
-
-    flat: dict[str, Any] = {}
-    next_task_name = _make_task_name_factory(flat)
-
-    def _recur(value: Any, path: tuple[Any, ...]) -> Any:
-        if is_leaf(value):
-            task_name = leaf_id(path, value) if leaf_id is not None else next_task_name(path)
-            flat[task_name] = value
-            return task_name
-        if isinstance(value, tuple):
-            items = [_recur(item, (*path, index)) for index, item in enumerate(value)]
-            return sequence_builder(items)
-        if isinstance(value, list):
-            items = [_recur(item, (*path, index)) for index, item in enumerate(value)]
-            if preserve_list_kind:
-                return items
-            return sequence_builder(items)
-        if isinstance(value, Mapping):
-            result = {}
-            for key, item in value.items():
-                if validate_dict_key is not None:
-                    validate_dict_key(key)
-                result[key] = _recur(item, (*path, key))
-            return result
-        raise TypeError(f"Unsupported element in container: {type(value)!r}")
-
-    return flat, _recur(node, ())
-
-
 def flatten_container(
     node: Any,
     *,
@@ -93,13 +54,8 @@ def flatten_container(
     leaf_id: Callable[[tuple[Any, ...], Any], str] | None = None,
 ) -> dict[str, Any]:
     """Flatten a nested container into a flat leaf mapping."""
-    flat, _ = _flatten_container_internal(
-        node,
-        is_leaf=is_leaf,
-        validate_dict_key=validate_dict_key,
-        leaf_id=leaf_id,
-        sequence_builder=tuple,
-        preserve_list_kind=True,
+    flat, _ = flatten_task_container(
+        node, is_leaf=is_leaf, validate_dict_key=validate_dict_key, leaf_id=leaf_id
     )
     return flat
 
@@ -117,15 +73,26 @@ def flatten_task_container(
     do not need to preserve a separate sequence-kind marker.
     """
 
-    flat, task_tree = _flatten_container_internal(
-        node,
-        is_leaf=is_leaf,
-        validate_dict_key=validate_dict_key,
-        leaf_id=leaf_id,
-        sequence_builder=tuple,
-        preserve_list_kind=False,
-    )
-    return flat, task_tree
+    flat: dict[str, Any] = {}
+    next_task_name = _make_task_name_factory(flat)
+
+    def _recur(value: Any, path: tuple[Any, ...]) -> Any:
+        if is_leaf(value):
+            task_name = leaf_id(path, value) if leaf_id is not None else next_task_name(path)
+            flat[task_name] = value
+            return task_name
+        if isinstance(value, (tuple, list)):
+            return tuple(_recur(item, (*path, index)) for index, item in enumerate(value))
+        if isinstance(value, Mapping):
+            result = {}
+            for key, item in value.items():
+                if validate_dict_key is not None:
+                    validate_dict_key(key)
+                result[key] = _recur(item, (*path, key))
+            return result
+        raise TypeError(f"Unsupported element in container: {type(value)!r}")
+
+    return flat, _recur(node, ())
 
 
 def reconstruct_task_container(

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from flexcompute.core._migration.em.derivatives import split_derivative_data
+from flexcompute.em.derivatives import split_derivative_data
 
 from tidy3d.log import log
 

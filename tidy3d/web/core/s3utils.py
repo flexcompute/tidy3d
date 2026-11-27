@@ -26,6 +26,7 @@ from rich.progress import (
 
 from tidy3d.config import config
 from tidy3d.exceptions import format_chained_exception_message
+from tidy3d.log import console_symbol
 
 from .core_config import get_logger_console
 from .exceptions import WebError
@@ -187,16 +188,18 @@ class _S3Action(Enum):
     DOWNLOADING = "↓"
 
 
+# Plain arrows for an output stream that cannot encode the symbols, such as cp1252 on Windows.
+_S3_ACTION_ASCII = {_S3Action.UPLOADING: "^", _S3Action.DOWNLOADING: "v"}
+
+
 def _get_progress(action: _S3Action) -> Progress:
     """Get the progress of an action."""
 
-    col = (
-        TextColumn(f"[bold green]{_S3Action.DOWNLOADING.value}")
-        if action == _S3Action.DOWNLOADING
-        else TextColumn(f"[bold red]{_S3Action.UPLOADING.value}")
-    )
+    console = get_logger_console()
+    symbol = console_symbol(action.value, _S3_ACTION_ASCII[action], console)
+    color = "green" if action == _S3Action.DOWNLOADING else "red"
     return Progress(
-        col,
+        TextColumn(f"[bold {color}]{symbol}"),
         TextColumn("[bold blue]{task.fields[filename]}"),
         BarColumn(),
         "[progress.percentage]{task.percentage:>3.1f}%",
@@ -206,7 +209,7 @@ def _get_progress(action: _S3Action) -> Progress:
         TransferSpeedColumn(),
         "•",
         TimeRemainingColumn(),
-        console=get_logger_console(),
+        console=console,
     )
 
 

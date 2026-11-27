@@ -19,6 +19,19 @@ def _drop_fields(*fields: str) -> Adapter:
     return lambda payload: {key: value for key, value in payload.items() if key not in fields}
 
 
+def _drop_unset_layers(payload: dict[str, Any]) -> dict[str, Any]:
+    """Adapter dropping the core grid's unset ``layers``; set layers have no public form."""
+
+    if payload.get("layers") is not None:
+        from tidy3d.exceptions import SetupError
+
+        raise SetupError(
+            "'ThermalSystemGridSpec.layers' has no tidy3d equivalent, which meshes one shared "
+            "grid; build the simulation without layers to convert it."
+        )
+    return _drop_fields("layers")(payload)
+
+
 @cache
 def _translators() -> dict[str, Adapter]:
     """The translator of each registered class with one, keyed by its type tag."""
@@ -35,10 +48,17 @@ def _translators() -> dict[str, Adapter]:
 # Fields the schema adds, which public models reject, keyed by type tag. Types not listed
 # translate back as copies.
 SCHEMA_TO_PUBLIC_ADAPTERS: dict[str, Adapter] = {
-    "BroadbandPulse": _drop_fields("gaussian_pulses", "pulse_freq0", "pulse_end_time"),
+    "BroadbandPulse": _drop_fields(
+        "pulse_freq0",
+        "pulse_end_time",
+        "pulse_frequency_range_sigma_4",
+        "pulse_frequency_range_sigma_1_5",
+    ),
     # The backend subpixel subclasses add this field.
     "Simulation": _drop_fields("subpixel_scheme"),
     "ModeSimulation": _drop_fields("subpixel_scheme"),
+    # The core model keeps independent layer grids, which tidy3d does not expose.
+    "ThermalSystemGridSpec": _drop_unset_layers,
 }
 
 
@@ -69,7 +89,7 @@ def _adapt(payload: Any, adapters: Mapping[str, Adapter]) -> Any:
 def apply_translators(payload: Any) -> Any:
     """Apply each registered class's translator to its dumped models in the payload.
 
-    The ``BroadbandPulse`` translator needs ``tidy3d-extras``.
+    The client's own ``BroadbandPulse`` translator needs ``tidy3d-extras``.
     """
 
     return _adapt(payload, _translators())

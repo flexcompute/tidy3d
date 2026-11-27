@@ -20,10 +20,7 @@ FULL_SCAN_TRIGGER_PATHS = (
     (REPO_ROOT / ".pre-commit-config.yaml").resolve(),
     (REPO_ROOT / ".github/workflows/public_tidy3d-python-client-tests.yml").resolve(),
 )
-ALLOWLIST_DIRS = (
-    TARGET_ROOT / "web/cli/develop",
-    TARGET_ROOT / "packaging",
-)
+ALLOWLIST_DIRS = (TARGET_ROOT / "packaging",)
 ALLOWLIST_PATHS = (
     TARGET_ROOT / "packaging.py",
     # The optional-package guards raise install-instruction errors, where the

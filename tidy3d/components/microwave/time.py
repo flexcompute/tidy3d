@@ -2,15 +2,14 @@
 
 from __future__ import annotations
 
-import math
 from abc import ABC, abstractmethod
 from typing import TYPE_CHECKING, Any, Literal
 
 import numpy as np
-from flexcompute.core._migration.em.numerical.raw import (
+from flexcompute.em.numerical.raw import (
     baseband_source_time as baseband_numerics,
 )
-from pydantic import Field, PositiveFloat, field_validator, model_validator
+from pydantic import Field, PositiveFloat
 
 from tidy3d.components.base import cached_property
 from tidy3d.components.data.data_array import TimeDataArray
@@ -20,10 +19,8 @@ from tidy3d.components.source.time import DEFAULT_SIGMA, END_TIME_FACTOR_GAUSSIA
 from tidy3d.components.validators import warn_if_dataset_none
 from tidy3d.constants import HERTZ
 from tidy3d.exceptions import SetupError, ValidationError
-from tidy3d.log import log
 
 if TYPE_CHECKING:
-    from tidy3d.compat import Self
     from tidy3d.components.types import ArrayFloat1D, FreqBound
 
 EdgeShapeType = Literal["erf", "logistic", "raised_cosine", "linear"]
@@ -103,20 +100,6 @@ class BasebandSourceTime(SourceTime, ABC):
         signal's fastest 10%-to-90% transition."""
         sigma = baseband_numerics.sigma_from_rise_time(self._fastest_transition_time)
         return (0.0, num_fwidth * baseband_numerics.gaussian_fwidth(sigma))
-
-    @model_validator(mode="after")
-    def _validate_freq0_in_band(self) -> Self:
-        """Reject a ``freq0`` above the band, where the source carries no energy."""
-        if self.freq0 is not None:
-            fmax = self.frequency_range()[1]
-            if self.freq0 > fmax:
-                self._raise_validation_error_at_loc(
-                    f"'freq0' of {self.freq0:.3e} Hz lies above the source's band, which ends at "
-                    f"{fmax:.3e} Hz. Set 'freq0' within the band, or set the grid's 'wavelength' "
-                    "to refine an automatic grid.",
-                    "freq0",
-                )
-        return self
 
 
 class BasebandStep(BasebandSourceTime):
@@ -337,31 +320,6 @@ class BasebandCustomSourceTime(BasebandSourceTime):
     _no_nans_dataset = validate_no_nans("source_time_dataset")
     _source_time_dataset_none_warning = warn_if_dataset_none("source_time_dataset")
 
-    @field_validator("source_time_dataset")
-    @classmethod
-    def _validate_time_coords(cls, val: TimeDataset | None) -> TimeDataset | None:
-        """Time coordinates must have more than one point and be strictly increasing."""
-        if val is None:
-            return val
-        if val.values.size <= 1:
-            raise ValidationError(
-                "'BasebandCustomSourceTime' must have more than one time coordinate."
-            )
-        times = val.values.coords["t"].values
-        if not np.all(np.diff(times) > 0):
-            raise ValidationError(
-                "'BasebandCustomSourceTime' time coordinates must be strictly monotonically"
-                " increasing."
-            )
-        return val
-
-    @model_validator(mode="after")
-    def _validate_freq0_in_band(self) -> Self:
-        """Check ``freq0`` once there is a record to take the band from."""
-        if self.source_time_dataset is None:
-            return self
-        return super()._validate_freq0_in_band()
-
     @classmethod
     def from_values(
         cls, values: ArrayFloat1D, dt: float, **kwargs: Any
@@ -531,84 +489,10 @@ class DigitalSourceTime(BasebandSourceTime):
         "changing the shape does not shift the bit timing.",
     )
 
-    @field_validator("bits")
-    @classmethod
-    def _validate_bits(cls, value: str) -> str:
-        """Bit sequence must be a string of '0' and '1' characters holding at least one '1'."""
-        if set(value) - {"0", "1"}:
-            raise ValidationError(
-                f"'bits' must contain only '0' and '1' characters, got '{value}'."
-            )
-        if "1" not in value:
-            raise ValidationError("'bits' must contain at least one '1' to produce a signal.")
-        return value
-
-    @model_validator(mode="after")
-    def _validate_source_starts_from_zero(self) -> DigitalSourceTime:
-        """Reject setups whose first transition is already under way at ``t = 0``.
-
-        A transition cut off at the start of the simulation switches the source on with a
-        step, injecting content that no grid sized to the transitions resolves. Half a slot
-        fits a transition that settles within its share of a level's hold, but unequal
-        ``rise_time`` and ``fall_time`` may give one of them nearly the whole hold. Each
-        transition is held at ``t = 0`` to the tolerance of every settled level, one at a
-        time as ``end_time`` treats them, so the suggested ``offset``, which starts every
-        settling window after ``t = 0`` and is rounded up, is accepted.
-        """
-        step = self._edge_shape_spec.step
-        level = max(step(-t_edge / edge_time) for t_edge, _, edge_time in self._transitions)
-        if level > baseband_numerics.EDGE_LEVEL_TOLERANCE:
-            start = baseband_numerics.digital_start_time(
-                transitions=self._transitions, edge_shape=self.edge_shape
-            )
-            # rounded up to a ten-thousandth of a slot, so never below what the check needs
-            required = math.ceil((self.offset - start / self.bit_duration) * 1e4) / 1e4
-            self._raise_validation_error_at_loc(
-                "With these transition times a transition is already under way at t = 0, so "
-                f"the source would switch on abruptly. Set 'offset' to at least {required:.4f}.",
-                "offset",
-            )
-        return self
-
-    @model_validator(mode="after")
-    def _warn_edges_exceed_hold(self) -> DigitalSourceTime:
-        """Warn about setups whose bits cannot reach their level.
-
-        Every level is held from the 50% crossing of the transition into it to the 50%
-        crossing of the transition out of it, so the hold has to fit the settling half of
-        one edge and the approaching half of the other: the rise and fall times together,
-        not the slower of the two alone. The allowance is twice the single-edge one, which
-        the shapes are calibrated against with equal edges.
-        """
-        edge_times = self.rise_time + self._fall_time
-        allowed = 2 * self._edge_shape_spec.max_edge_fraction * self._hold_window
-        if edge_times > allowed:
-            log.warning(
-                f"'DigitalSourceTime' has a 'rise_time' of {self.rise_time:.3e} s and a "
-                f"'fall_time' of {self._fall_time:.3e} s, which together are too long for the "
-                f"shortest level hold of {self._hold_window:.3e} s (set by 'bit_duration' "
-                "and 'duty_cycle'), so the signal will not settle at 'amplitude' or zero "
-                "before the next transition. Keep 'rise_time' plus 'fall_time' below "
-                f"{allowed:.3e} s for '{self.edge_shape}' edges, or lengthen 'bit_duration'."
-            )
-        return self
-
     @cached_property
     def _fall_time(self) -> float:
         """Fall time, defaulting to the rise time."""
         return self.rise_time if self.fall_time is None else self.fall_time
-
-    @cached_property
-    def _edge_shape_spec(self) -> baseband_numerics.EdgeShape:
-        """Step function and calibration of the selected ``edge_shape``."""
-        return baseband_numerics.EDGE_SHAPES[self.edge_shape]
-
-    @cached_property
-    def _hold_window(self) -> float:
-        """Shortest time the waveform holds a level, in seconds."""
-        return baseband_numerics.digital_hold_window(
-            bit_duration=self.bit_duration, duty_cycle=self.duty_cycle
-        )
 
     @cached_property
     def t_start(self) -> float:

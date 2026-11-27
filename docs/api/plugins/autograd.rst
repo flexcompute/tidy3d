@@ -93,7 +93,9 @@ Inverse Design
     plugins.autograd.invdes.ConicFilter
     plugins.autograd.invdes.ErosionDilationPenalty
     plugins.autograd.invdes.FilterAndProject
+    plugins.autograd.invdes.FilterAndProjectResult
     plugins.autograd.invdes.GaussianFilter
+    plugins.autograd.invdes.LengthScaleConstraint
     plugins.autograd.invdes.grey_indicator
     plugins.autograd.invdes.initialize_params_from_simulation
     plugins.autograd.invdes.make_circular_filter
@@ -103,6 +105,7 @@ Inverse Design
     plugins.autograd.invdes.make_filter
     plugins.autograd.invdes.make_filter_and_project
     plugins.autograd.invdes.make_gaussian_filter
+    plugins.autograd.invdes.make_length_scale_constraint
     plugins.autograd.invdes.ramp_projection
     plugins.autograd.invdes.smoothed_projection
     plugins.autograd.invdes.symmetrize_diagonal

@@ -45,7 +45,8 @@ class AbstractOverlapData(ElectromagneticFieldData):
         """
         mnt = self.monitor
 
-        if not mnt.store_fields_direction:
+        stored_direction = mnt._store_fields_direction
+        if not stored_direction:
             return self.copy()
 
         # Time reversal
@@ -57,7 +58,7 @@ class AbstractOverlapData(ElectromagneticFieldData):
                 new_data[comp] = np.conj(field)
 
         # switch direction in the monitor
-        new_dir = "+" if mnt.store_fields_direction == "-" else "-"
+        new_dir = "+" if stored_direction == "-" else "-"
         update_dict = {"store_fields_direction": new_dir}
         if hasattr(mnt, "direction"):
             update_dict["direction"] = new_dir

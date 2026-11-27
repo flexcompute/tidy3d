@@ -30,11 +30,17 @@ class EffectiveDOS(Tidy3dBaseModel, ABC):
 
 
 class ConstantEffectiveDOS(EffectiveDOS):
-    """Constant effective density of states model."""
+    """Temperature-independent effective density of states.
+
+    Example
+    -------
+    >>> import tidy3d as td
+    >>> n_c = td.ConstantEffectiveDOS(N=2.86e19)
+    """
 
     N: PositiveFloat = Field(
         title="Effective DOS",
-        description="Effective density of states",
+        description="Effective density of states.",
         json_schema_extra={"units": PERCMCUBE},
     )
 
@@ -43,22 +49,28 @@ class ConstantEffectiveDOS(EffectiveDOS):
 
 
 class IsotropicEffectiveDOS(EffectiveDOS):
-    """Effective density of states model that assumes single valley and isotropic effective mass.
-    The model assumes the standard equation for the 3D semiconductor with parabolic energy dispersion:
+    """Effective density of states of one parabolic band with an isotropic effective mass.
 
     Notes
     -----
 
     .. math::
 
-        N_{\\text{eff}} = 2 \\left( \\frac{m_{\\text{eff}} \\cdot m_e \\cdot k_B T}{2 \\pi \\hbar^2} \\right)^{3/2}
+        N_{\\text{eff}} = 2 \\left( \\frac{m_{\\text{eff}} m_0 k_B T}{2 \\pi \\hbar^2} \\right)^{3/2}
 
+    where :math:`m_0` is the free electron mass and :math:`T` the lattice temperature.
+
+    Example
+    -------
+    >>> import tidy3d as td
+    >>> n_v = td.IsotropicEffectiveDOS(m_eff=1.0)
     """
 
     m_eff: PositiveFloat = Field(
         ...,
         title="Effective mass",
-        description="Effective mass of the carriers relative to the electron mass at rest",
+        description="Effective mass :math:`m_{\\text{eff}}` in units of the free electron mass "
+        ":math:`m_0`.",
     )
 
     def calc_eff_dos(self, T: float) -> float:
@@ -66,30 +78,37 @@ class IsotropicEffectiveDOS(EffectiveDOS):
 
 
 class MultiValleyEffectiveDOS(EffectiveDOS):
-    """Effective density of states model that assumes multiple equivalent valleys and anisotropic effective mass.
-    The model assumes the standard equation for the 3D semiconductor with parabolic energy dispersion:
+    """Effective density of states of equivalent parabolic valleys with anisotropic effective masses.
 
     Notes
     -----
 
     .. math::
 
-       N_{\\text{eff}} = 2 N_{\\text{valley}} \\left( m_{\\text{eff,long}} m_{\\text{eff,trans}}^2 \\right)^{1/2} \\left( \\frac{m_e k_B T}{2 \\pi \\hbar^2} \\right)^{3/2}
+       N_{\\text{eff}} = 2 N_{\\text{valley}} \\left( m_{\\text{eff,long}} m_{\\text{eff,trans}}^2 \\right)^{1/2} \\left( \\frac{m_0 k_B T}{2 \\pi \\hbar^2} \\right)^{3/2}
 
+    where :math:`m_0` is the free electron mass and :math:`T` the lattice temperature.
+
+    Example
+    -------
+    >>> import tidy3d as td
+    >>> n_c = td.MultiValleyEffectiveDOS(m_eff_long=1.58, m_eff_trans=0.082, N_valley=4)
     """
 
     m_eff_long: PositiveFloat = Field(
         title="Longitudinal effective mass",
-        description="Relative effective mass of the carriers in the longitudinal direction. This is a relative value compared to the electron mass at rest.",
+        description="Longitudinal effective mass :math:`m_{\\text{eff,long}}` of one valley in "
+        "units of the free electron mass :math:`m_0`.",
     )
 
     m_eff_trans: PositiveFloat = Field(
         title="Transverse effective mass",
-        description="Relative effective mass of the carriers in the transverse direction. This is a relative value compared to the electron mass at rest.",
+        description="Transverse effective mass :math:`m_{\\text{eff,trans}}` of one valley in "
+        "units of the free electron mass :math:`m_0`.",
     )
 
     N_valley: PositiveFloat = Field(
-        title="Number of valleys", description="Number of effective valleys"
+        title="Number of valleys", description="Number of equivalent valleys."
     )
 
     def calc_eff_dos(self, T: float) -> float:
@@ -102,28 +121,39 @@ class MultiValleyEffectiveDOS(EffectiveDOS):
 
 
 class DualValleyEffectiveDOS(EffectiveDOS):
-    """Effective density of states model that assumes combination of light holes and heavy holes with isotropic effective masses.
-    The model assumes the standard equation for the 3D semiconductor with parabolic energy dispersion:
+    """Effective density of states of light- and heavy-hole bands with isotropic effective masses.
 
     Notes
     -----
 
     .. math::
 
-       N_{eff} = 2 \\left( \\frac{m_{\\text{eff, lh}} m_e k_B T}{2 \\pi \\hbar^2} \\right)^{3/2} + 2 \\left( \\frac{m_{\\text{eff, hh}} m_e k_B T}{2 \\pi \\hbar^2} \\right)^{3/2}
+       N_{\\text{eff}} = 2 \\left( \\frac{m_{\\text{eff,lh}} m_0 k_B T}{2 \\pi \\hbar^2} \\right)^{3/2} + 2 \\left( \\frac{m_{\\text{eff,hh}} m_0 k_B T}{2 \\pi \\hbar^2} \\right)^{3/2}
 
+    where :math:`m_0` is the free electron mass and :math:`T` the lattice temperature.
+
+    Note
+    ----
+    The model is supported only by the accelerated solver.
+
+    Example
+    -------
+    >>> import tidy3d as td
+    >>> n_v = td.DualValleyEffectiveDOS(m_eff_lh=0.043, m_eff_hh=0.33)
     """
 
     m_eff_lh: PositiveFloat = Field(
         ...,
         title="Light hole effective mass",
-        description="Relative effective mass of the light holes. This is a relative value compared to the electron mass at rest.",
+        description="Light-hole effective mass :math:`m_{\\text{eff,lh}}` in units of the free "
+        "electron mass :math:`m_0`.",
     )
 
     m_eff_hh: PositiveFloat = Field(
         ...,
         title="Heavy hole effective mass",
-        description="Relative effective mass of the heavy holes. This is a relative value compared to the electron mass at rest.",
+        description="Heavy-hole effective mass :math:`m_{\\text{eff,hh}}` in units of the free "
+        "electron mass :math:`m_0`.",
     )
 
     def calc_eff_dos(self, T: float) -> float:

@@ -167,7 +167,7 @@ class SpaceModulation(AbstractSpaceModulation):
         cls, val: float | SpatialDataArray, info: FieldValidationInfo
     ) -> float | SpatialDataArray:
         """Reject NaN in the amplitude or phase."""
-        from flexcompute.core._migration.em.material.time_modulation.validation import (
+        from flexcompute.em.material.time_modulation.validation import (
             validate_no_nan_field,
         )
 
@@ -180,7 +180,7 @@ class SpaceModulation(AbstractSpaceModulation):
         cls, val: float | SpatialDataArray, info: FieldValidationInfo
     ) -> float | SpatialDataArray:
         """Assert that the amplitude is real."""
-        from flexcompute.core._migration.em.material.time_modulation.validation import (
+        from flexcompute.em.material.time_modulation.validation import (
             validate_real_field,
         )
 

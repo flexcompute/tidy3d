@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 import xarray as xr
-from flexcompute.core._migration.em.numerical.raw import power_loss as loss_numerics
+from flexcompute.em.numerical.raw import power_loss as loss_numerics
 
 from tidy3d.components.data.data_array import (
     ScalarFieldDataArray,

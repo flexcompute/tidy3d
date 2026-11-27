@@ -12,7 +12,7 @@ from functools import partial
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
-from flexcompute.core._migration.em.derivatives import Kernel, Key
+from flexcompute.em.derivatives import Kernel, Key
 
 from tidy3d.exceptions import AdjointError
 

@@ -7,13 +7,13 @@ import json
 from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any, ClassVar, Literal, get_args
 
-from pydantic import Field, field_validator, model_validator
+from pydantic import Field, field_validator
 
 from tidy3d.components.base import Tidy3dBaseModel, cached_property
 from tidy3d.components.bound_ops import bounds_contains
-from tidy3d.components.data.binary import OPAQUE_BINARY_DATA_TYPE, OpaqueBinaryData
+from tidy3d.components.data.binary import OpaqueBinaryData
 from tidy3d.components.types import TYPE_TAG_STR
-from tidy3d.exceptions import DataError, SetupError, ValidationError
+from tidy3d.exceptions import SetupError, ValidationError
 from tidy3d.log import log
 
 from .debye import Debye
@@ -24,8 +24,6 @@ from .pole_residue import PoleResidue
 from .sellmeier import Sellmeier
 
 if TYPE_CHECKING:
-    from pydantic import ValidationInfo
-
     from tidy3d.components.types import Ax, Axis, FreqBound, PermittivityComponent
     from tidy3d.components.viz import VisualizationSpec
 
@@ -38,38 +36,6 @@ PROTECTED_SURROGATE_DISCLOSURE = (
     "Protected assets are present. Local validation, grid generation, "
     "resource estimates, and diagnostics use foundry-approved public surrogate "
     "values. Cloud validation using the protected assets is authoritative."
-)
-
-PROTECTED_FDTD_ALLOWED_MONITOR_TYPES: frozenset[str] = frozenset(
-    {
-        "FieldMonitor",
-        "FieldTimeMonitor",
-        "PointCloudFieldMonitor",
-        "SurfaceFieldMonitor",
-        "SurfaceFieldTimeMonitor",
-        "FluxMonitor",
-        "FluxTimeMonitor",
-        "ModeMonitor",
-        "ModeSolverMonitor",
-        "ModeTimeMonitor",
-        "GaussianOverlapMonitor",
-        "AstigmaticGaussianOverlapMonitor",
-        "ThinLensOverlapMonitor",
-        "MicrowaveModeMonitor",
-        "MicrowaveModeSolverMonitor",
-        "DirectivityMonitor",
-    }
-)
-
-PROTECTED_FDTD_MATERIAL_MONITOR_TYPES: frozenset[str] = frozenset(
-    {
-        "PermittivityMonitor",
-        "MediumMonitor",
-        "PointCloudPermittivityMonitor",
-        "FieldStructureMonitor",
-        "FieldStructureTimeMonitor",
-        "SurfaceFieldStructureMonitor",
-    }
 )
 
 # Hosted charge simulations expose no spatial output for protected doping: carrier, potential,
@@ -110,9 +76,11 @@ PROTECTED_SOLVER_COMPATIBILITY_BY_KIND: dict[ProtectedAssetKind, str] = {
 PROTECTED_MEDIUM_PUBLIC_ID_MAX_LENGTH = 128
 PROTECTED_MEDIUM_ENCRYPTED_DATA_KEY_MAX_BYTES = 8192
 PROTECTED_MEDIUM_NONCE_BYTES = 12
-PROTECTED_MEDIUM_PUBLIC_ID_CHARS = frozenset(
-    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._:-"
-)
+PROTECTED_MEDIUM_PUBLIC_ID_PATTERN = r"^[A-Za-z0-9._:-]+$"
+PROTECTED_MEDIUM_DIGEST_PATTERN = r"^[0-9a-f]{64}$"
+# Non-empty, without leading or trailing whitespace. ``[\s\S]`` spans newlines without the ``(?s)``
+# flag, which JSON Schema (ECMA-262) patterns do not allow.
+PROTECTED_IDENTIFIER_PATTERN = r"^\S(?:[\s\S]*\S)?$"
 
 PROTECTED_MEDIUM_SURFACE_POLICY: dict[str, ProtectedMediumSurfacePolicy] = {
     "asset_id": "owned-public-ref",
@@ -184,38 +152,6 @@ def protected_surrogate_digest(surrogate: Any) -> str:
     return hashlib.sha256(serialized).hexdigest()
 
 
-def protected_fdtd_monitor_policy_error(monitor: Any, monitor_index: int) -> str | None:
-    """Return a protected-output policy error for an FDTD monitor, if any."""
-    monitor_type = getattr(monitor, "type", type(monitor).__name__)
-    if monitor_type in PROTECTED_FDTD_MATERIAL_MONITOR_TYPES:
-        return (
-            "Protected media do not support material-property monitors "
-            f"for hosted execution. Monitor 'monitors[{monitor_index}]' has type "
-            f"'{monitor_type}', which could reveal protected constitutive values."
-        )
-    if monitor_type not in PROTECTED_FDTD_ALLOWED_MONITOR_TYPES:
-        return (
-            "Protected media use a fail-closed monitor policy. "
-            f"Monitor 'monitors[{monitor_index}]' has type '{monitor_type}', which is "
-            "not in the protected-output allowlist. Allowed FDTD outputs are E/H field "
-            "data, flux data, and overlap or mode amplitudes/profiles."
-        )
-    if monitor_type == "FluxMonitor" and getattr(monitor, "enable_adjoint", False):
-        return (
-            "Protected media do not support FluxMonitor(enable_adjoint=True) "
-            "because adjoint workflows are unsupported."
-        )
-    if monitor_type == "PointCloudFieldMonitor" and any(
-        field.startswith("D") for field in getattr(monitor, "fields", ())
-    ):
-        return (
-            "Protected media do not support point-cloud 'D' field outputs "
-            f"for hosted execution. Monitor 'monitors[{monitor_index}]' reconstructs "
-            "'D' from electric fields and local permittivity."
-        )
-    return None
-
-
 def _covers_simulation(monitor_bounds: Any, simulation_bounds: Any) -> bool:
     """Whether a monitor covers the whole simulation.
 
@@ -275,6 +211,7 @@ class ProtectedMediumEncryptedPayload(Tidy3dBaseModel):
         description="Public foundry key-domain identifier for selecting the runtime key.",
         min_length=1,
         max_length=PROTECTED_MEDIUM_PUBLIC_ID_MAX_LENGTH,
+        pattern=PROTECTED_MEDIUM_PUBLIC_ID_PATTERN,
     )
 
     key_id: str = Field(
@@ -282,6 +219,7 @@ class ProtectedMediumEncryptedPayload(Tidy3dBaseModel):
         description="Public key-generation identifier for selecting the runtime key.",
         min_length=1,
         max_length=PROTECTED_MEDIUM_PUBLIC_ID_MAX_LENGTH,
+        pattern=PROTECTED_MEDIUM_PUBLIC_ID_PATTERN,
     )
 
     surrogate_digest: str = Field(
@@ -289,6 +227,7 @@ class ProtectedMediumEncryptedPayload(Tidy3dBaseModel):
         description="SHA-256 digest binding the public surrogate to the encrypted payload.",
         min_length=64,
         max_length=64,
+        pattern=PROTECTED_MEDIUM_DIGEST_PATTERN,
     )
 
     payload_format: Literal["tidy3d-hdf5"] = Field(
@@ -314,6 +253,7 @@ class ProtectedMediumEncryptedPayload(Tidy3dBaseModel):
         description="SHA-256 digest of the encrypted solver-ready asset payload bytes.",
         min_length=64,
         max_length=64,
+        pattern=PROTECTED_MEDIUM_DIGEST_PATTERN,
     )
 
     encrypted_data_key: OpaqueBinaryData = Field(
@@ -322,6 +262,8 @@ class ProtectedMediumEncryptedPayload(Tidy3dBaseModel):
             "Binary HDF5 payload data containing the content key encrypted for the "
             "foundry runtime key. JSON and YAML serialization store only a placeholder."
         ),
+        min_length=1,
+        max_length=PROTECTED_MEDIUM_ENCRYPTED_DATA_KEY_MAX_BYTES,
     )
 
     nonce: OpaqueBinaryData = Field(
@@ -330,6 +272,8 @@ class ProtectedMediumEncryptedPayload(Tidy3dBaseModel):
             "Binary HDF5 payload data containing the AES-GCM nonce for the encrypted "
             "payload. JSON and YAML serialization store only a placeholder."
         ),
+        min_length=PROTECTED_MEDIUM_NONCE_BYTES,
+        max_length=PROTECTED_MEDIUM_NONCE_BYTES,
     )
 
     ciphertext: OpaqueBinaryData = Field(
@@ -338,122 +282,8 @@ class ProtectedMediumEncryptedPayload(Tidy3dBaseModel):
             "Binary HDF5 payload data containing the authenticated ciphertext for the "
             "solver-ready asset. JSON and YAML serialization store only a placeholder."
         ),
+        min_length=1,
     )
-
-    @field_validator("foundry_id", "key_id")
-    @classmethod
-    def _validate_non_empty_public_id(cls, value: str) -> str:
-        """Validate public key-domain identifiers."""
-        if not value or value.strip() != value:
-            raise ValidationError("Protected medium encrypted payload identifiers must be set.")
-        if any(char not in PROTECTED_MEDIUM_PUBLIC_ID_CHARS for char in value):
-            raise ValidationError(
-                "Protected medium encrypted payload identifiers contain unsupported characters."
-            )
-        return value
-
-    @field_validator("surrogate_digest", "ciphertext_sha256")
-    @classmethod
-    def _validate_digest(cls, value: str) -> str:
-        """Validate public digest syntax without revealing payload details."""
-        if len(value) != 64 or any(char not in "0123456789abcdef" for char in value):
-            raise ValidationError("Protected medium encrypted payload digest must be SHA-256 hex.")
-        return value
-
-    @staticmethod
-    def _to_opaque_binary_data(value: Any, *, field_name: str) -> OpaqueBinaryData:
-        """Normalize binary payload input to opaque HDF5-backed bytes."""
-        if isinstance(value, str):
-            raise ValidationError(
-                f"Protected medium encrypted payload {field_name} must be binary HDF5 data."
-            )
-        if isinstance(value, dict) and value.get("type") == OPAQUE_BINARY_DATA_TYPE:
-            raise ValidationError(
-                f"Protected medium encrypted payload {field_name} must be binary HDF5 data."
-            )
-        try:
-            return OpaqueBinaryData(value)
-        except (DataError, ValueError):
-            raise ValidationError(
-                f"Protected medium encrypted payload {field_name} must be one-dimensional bytes."
-            ) from None
-
-    @staticmethod
-    def _validate_binary_size(
-        value: OpaqueBinaryData,
-        *,
-        field_name: str,
-        max_bytes: int | None = None,
-        exact_bytes: int | None = None,
-    ) -> None:
-        """Validate binary payload length without exposing payload bytes."""
-        size = len(value)
-        if size == 0:
-            raise ValidationError(
-                f"Protected medium encrypted payload {field_name} must be non-empty."
-            )
-        if exact_bytes is not None and size != exact_bytes:
-            raise ValidationError(
-                f"Protected medium encrypted payload {field_name} has invalid length."
-            )
-        if max_bytes is not None and size > max_bytes:
-            raise ValidationError(
-                f"Protected medium encrypted payload {field_name} has invalid length."
-            )
-
-    @field_validator("encrypted_data_key", "nonce", "ciphertext", mode="before")
-    @classmethod
-    def _normalize_binary_payload_field(cls, value: Any, info: ValidationInfo) -> OpaqueBinaryData:
-        """Normalize encrypted payload fields to binary HDF5 data arrays."""
-        return cls._to_opaque_binary_data(value, field_name=info.field_name)
-
-    @field_validator("encrypted_data_key")
-    @classmethod
-    def _validate_encrypted_data_key(cls, value: OpaqueBinaryData) -> OpaqueBinaryData:
-        """Validate encrypted content-key shape without exposing it."""
-        cls._validate_binary_size(
-            value,
-            field_name="data key",
-            max_bytes=PROTECTED_MEDIUM_ENCRYPTED_DATA_KEY_MAX_BYTES,
-        )
-        return value
-
-    @field_validator("nonce")
-    @classmethod
-    def _validate_nonce(cls, value: OpaqueBinaryData) -> OpaqueBinaryData:
-        """Validate AES-GCM nonce shape."""
-        cls._validate_binary_size(
-            value,
-            field_name="nonce",
-            exact_bytes=PROTECTED_MEDIUM_NONCE_BYTES,
-        )
-        return value
-
-    @field_validator("ciphertext")
-    @classmethod
-    def _validate_ciphertext(cls, value: OpaqueBinaryData) -> OpaqueBinaryData:
-        """Validate encrypted payload shape without exposing it."""
-        cls._validate_binary_size(
-            value,
-            field_name="ciphertext",
-        )
-        return value
-
-
-def validate_protected_payload_binding(reference: Any) -> None:
-    """Ensure an encrypted payload matches the asset kind and public surrogate of its reference."""
-    payload = reference.encrypted_payload
-    if payload is None:
-        return
-    if payload.solver_compatibility != PROTECTED_SOLVER_COMPATIBILITY_BY_KIND[reference.asset_kind]:
-        raise ValidationError(  # post-init-tidy3d-error: ignore
-            "Protected asset encrypted payload does not match its asset kind."
-        )
-    if payload.surrogate_digest != protected_surrogate_digest(reference.public_surrogate):
-        raise ValidationError(  # post-init-tidy3d-error: ignore
-            "Protected asset encrypted payload does not match its surrogate. The public fields "
-            "of a protected reference must not be changed."
-        )
 
 
 class ProtectedOpticalMediumRef(Tidy3dBaseModel):
@@ -470,11 +300,13 @@ class ProtectedOpticalMediumRef(Tidy3dBaseModel):
     asset_id: str = Field(
         title="Protected Asset ID",
         description="Stable public identifier bound into the protected medium payload.",
+        pattern=PROTECTED_IDENTIFIER_PATTERN,
     )
 
     revision: str = Field(
         title="Protected Asset Revision",
         description=("Immutable public revision token bound into the protected medium payload."),
+        pattern=PROTECTED_IDENTIFIER_PATTERN,
     )
 
     asset_kind: Literal["optical_medium"] = Field(
@@ -512,14 +344,6 @@ class ProtectedOpticalMediumRef(Tidy3dBaseModel):
         ),
     )
 
-    @field_validator("asset_id", "revision", "schema_version")
-    @classmethod
-    def _validate_non_empty_identifier(cls, value: str) -> str:
-        """Validate public identifier strings without contacting external services."""
-        if not value or value.strip() != value:
-            raise ValidationError("Protected optical medium identifiers must be non-empty strings.")
-        return value
-
     @field_validator("surrogate")
     @classmethod
     def _validate_surrogate(cls, value: AbstractMedium) -> AbstractMedium:
@@ -541,12 +365,6 @@ class ProtectedOpticalMediumRef(Tidy3dBaseModel):
                 "PEC/PMC are not useful public surrogates for protected optical assets."
             )
         return value
-
-    @model_validator(mode="after")
-    def _validate_encrypted_payload_surrogate_digest(self) -> ProtectedOpticalMediumRef:
-        """Ensure local surrogate behavior matches the encrypted payload binding."""
-        validate_protected_payload_binding(self)
-        return self
 
     @property
     def public_surrogate(self) -> AbstractMedium:
@@ -866,6 +684,10 @@ PROTECTED_DOPING_SOLVER_ERROR = (
     "Protected doping requires the accelerated charge solver. Remove "
     "'use_accelerated_solver=False' to use it."
 )
+PROTECTED_MESH_MONITOR_ERROR = (
+    "Mesh monitors are not supported for simulations with protected doping. Remove the monitors "
+    "of the 'VolumeMesher'."
+)
 
 
 def protected_asset_loc(simulation: Any, asset_kind: str) -> tuple[Any, ...]:
@@ -914,6 +736,7 @@ __all__ = [
     "PROTECTED_DOPING_SOLVER_ERROR",
     "PROTECTED_MEDIUM_SURFACE_POLICY",
     "PROTECTED_MEDIUM_SURFACE_POLICY_CATEGORIES",
+    "PROTECTED_MESH_MONITOR_ERROR",
     "PROTECTED_SOLVER_COMPATIBILITY_BY_KIND",
     "PROTECTED_SURROGATE_DISCLOSURE",
     "ProtectedAssetKind",
@@ -932,6 +755,5 @@ __all__ = [
     "protected_surrogate_disclosure",
     "public_medium",
     "validate_protected_heat_charge_assets",
-    "validate_protected_payload_binding",
     "warn_protected_surrogate",
 ]

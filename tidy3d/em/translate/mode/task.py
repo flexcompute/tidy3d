@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from flexcompute.core._migration.solver.mode.schema.simulation import (
+from flexcompute.solver.mode.schema.simulation import (
     ModeSimulation as ModeSimulationTaskInput,
 )
 

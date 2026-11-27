@@ -4,10 +4,10 @@ from __future__ import annotations
 
 from typing import Any
 
-from flexcompute.core._migration.em.schema.tidy3d.components.data.monitor_data import (
+from flexcompute.em.schema.tidy3d.components.data.monitor_data.mode.solver import (
     ModeSolverData as ModeSolverDataOutput,
 )
-from flexcompute.core._migration.em.schema.tidy3d.components.microwave.data.monitor_data import (
+from flexcompute.em.schema.tidy3d.components.microwave.data.monitor_data import (
     MicrowaveModeSolverData as MicrowaveModeSolverDataOutput,
 )
 

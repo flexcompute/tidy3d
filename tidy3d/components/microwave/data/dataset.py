@@ -27,7 +27,10 @@ from tidy3d.components.data.dataset import (
 )
 
 if TYPE_CHECKING:
-    from tidy3d.components.data.data_array import VoltageFreqModeTerminalDataArray
+    from typing import Literal
+
+    from tidy3d.components.data.data_array import DataArray, VoltageFreqModeTerminalDataArray
+    from tidy3d.components.types import FreqArray
 
 
 class AbstractTransmissionLineDataset(ModeFreqDataset):
@@ -54,39 +57,56 @@ class TransmissionLineDataset(AbstractTransmissionLineDataset):
 
     Z0: ImpedanceFreqModeDataArray = Field(
         title="Characteristic Impedance",
-        description="The characteristic impedance of the transmission line.",
+        description="The characteristic impedance of the transmission line; "
+        "NaN for modes whose impedance specification is None.",
     )
 
     voltage_coeffs: VoltageFreqModeDataArray = Field(
         title="Mode Voltage Coefficients",
         description="Quantity calculated for transmission lines, which associates "
         "a voltage-like quantity with each mode profile that scales linearly with the "
-        "complex-valued mode amplitude.",
+        "complex-valued mode amplitude; NaN for modes whose impedance specification is None.",
     )
 
     current_coeffs: CurrentFreqModeDataArray = Field(
         title="Mode Current Coefficients",
         description="Quantity calculated for transmission lines, which associates "
         "a current-like quantity with each mode profile that scales linearly with the "
-        "complex-valued mode amplitude.",
+        "complex-valued mode amplitude; NaN for modes whose impedance specification is None.",
     )
+
+    @staticmethod
+    def _interp_dataarray_in_freq(
+        data: DataArray,
+        freqs: FreqArray,
+        method: Literal["linear", "cubic", "poly", "nearest"],
+        assume_sorted: bool = False,
+    ) -> DataArray:
+        """Interpolate each mode independently so missing values cannot contaminate other modes."""
+        return xr.concat(
+            [
+                FreqDataset._interp_dataarray_in_freq(
+                    data.isel(mode_index=[index]), freqs, method, assume_sorted
+                )
+                for index in range(data.sizes["mode_index"])
+            ],
+            dim="mode_index",
+        ).transpose(*data.dims)
 
     @cached_property
     def Z0_matrix(self) -> ImpedanceFreqModeModeDataArray:
-        """The characteristic impedance matrix (diagonal matrix here)."""
+        """Diagonal impedance matrix, with NaN diagonal entries for modes with None specifications."""
         # Convert to full matrix with dimensions (f, mode_index_out, mode_index_in)
         mode_indices = self.Z0.coords["mode_index"].values
         num_modes = len(mode_indices)
 
-        # Create identity matrix as xarray DataArray
+        # Use a mask so NaN diagonal entries do not propagate to off-diagonal zeros.
         eye = xr.DataArray(
-            np.eye(num_modes),
+            np.eye(num_modes, dtype=bool),
             coords={"mode_index_out": mode_indices, "mode_index_in": mode_indices},
         )
 
-        # Rename dimension and multiply - xarray broadcasts correctly
-        # Z0[f, mode_index_out] * eye[mode_index_out, mode_index_in] -> Z0_diag[f, mode_index_out, mode_index_in]
-        Z0_diag = self.Z0.rename({"mode_index": "mode_index_out"}) * eye
+        Z0_diag = self.Z0.rename({"mode_index": "mode_index_out"}).where(eye, other=0)
 
         return ImpedanceFreqModeModeDataArray(Z0_diag)
 

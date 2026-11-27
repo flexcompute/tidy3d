@@ -8,7 +8,7 @@ from autograd import jacobian
 from autograd.extend import defvjp, primitive
 from autograd.scipy.special import logsumexp
 from autograd.tracer import getval
-from flexcompute.core._migration.em.numerical.raw.spatial import (
+from flexcompute.em.numerical.raw.spatial import (
     fft_convolve as _fft_convolve_general,
 )
 from numpy.lib.stride_tricks import sliding_window_view

@@ -17,7 +17,12 @@ _FACADE_MODULES = {
     f"{_FACADE_MODULE}.mode": monitor_data.mode,
     f"{_FACADE_MODULE}.projection": monitor_data.projection,
 }
-_PUBLIC_CLASSES = (monitor_data.field.ElectromagneticFieldData,)
+_PUBLIC_CLASSES = (
+    monitor_data.field.ElectromagneticFieldData,
+    monitor_data.projection.DiffractionData,
+)
+# Modules whose functions those classes bind as members.
+_IMPLEMENTATION_PREFIXES = (f"{_FACADE_MODULE}.", "tidy3d.components.diffraction")
 
 
 def _viewcode_aliases() -> dict[str, dict[str, str]]:
@@ -37,7 +42,7 @@ def _viewcode_aliases() -> dict[str, dict[str, str]]:
                 continue
 
             module_name = implementation.__module__
-            if not module_name.startswith(f"{_FACADE_MODULE}."):
+            if not module_name.startswith(_IMPLEMENTATION_PREFIXES):
                 continue
             if "." in implementation.__qualname__:
                 continue
@@ -64,7 +69,7 @@ def _implementation_module(_app: Any, module_name: str, fullname: str) -> str | 
 
     implementation = value.fget if isinstance(value, property) else value
     implementation_module = getattr(implementation, "__module__", None)
-    if implementation_module and implementation_module.startswith(f"{_FACADE_MODULE}."):
+    if implementation_module and implementation_module.startswith(_IMPLEMENTATION_PREFIXES):
         return implementation_module
     return None
 

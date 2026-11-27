@@ -7,11 +7,11 @@ from typing import TYPE_CHECKING, Any
 
 import autograd.numpy as np
 import shapely
-from flexcompute.core._migration.em.scene.validation import (
+from flexcompute.core.validation import report_setup_diagnostics
+from flexcompute.em.scene.validation import (
     validate_mediums,
     validate_structures_per_medium,
 )
-from flexcompute.core.validation import report_setup_diagnostics
 from pydantic import Field, field_validator
 
 if TYPE_CHECKING:
@@ -148,6 +148,12 @@ def _eps_plot_value(
     return None
 
 
+def _heat_medium(medium: Any) -> Any:
+    """The heat medium of a structure medium. A ``MultiPhysicsMedium`` without ``heat`` falls back
+    to its optical medium's ``heat_spec``; a bare heat medium is its own."""
+    return medium.heat_spec if isinstance(medium, MultiPhysicsMedium) else medium.heat
+
+
 class Scene(Tidy3dBaseModel):
     """Contains generic information about the geometry and medium properties common to all types of
     simulations.
@@ -213,7 +219,7 @@ class Scene(Tidy3dBaseModel):
     @classmethod
     def _validate_mediums(cls, val: tuple[Structure, ...] | None) -> tuple[Structure, ...] | None:
         """Error if too many mediums present. Warn if different mediums have the same name."""
-        from flexcompute.core._migration.em.scene.schema import Scene as SceneSchema
+        from flexcompute.em.scene.schema import Scene as SceneSchema
 
         scene = SceneSchema.model_construct(structures=val)
         report_setup_diagnostics(validate_mediums(scene), SetupError, logger=log)
@@ -249,7 +255,7 @@ class Scene(Tidy3dBaseModel):
         cls, val: tuple[Structure, ...] | None
     ) -> tuple[Structure, ...] | None:
         """Error if too many structures share the same medium; suggest using GeometryGroup."""
-        from flexcompute.core._migration.em.scene.schema import Scene as SceneSchema
+        from flexcompute.em.scene.schema import Scene as SceneSchema
 
         scene = SceneSchema.model_construct(structures=val)
         report_setup_diagnostics(validate_structures_per_medium(scene), SetupError, logger=log)
@@ -1815,12 +1821,11 @@ class Scene(Tidy3dBaseModel):
         medium_list = [self.medium, *list(self.mediums)]
         if property == "heat_conductivity":
             SolidType = (SolidSpec, SolidMedium)
-            medium_list = [
-                medium for medium in medium_list if isinstance(medium.heat_spec, SolidType)
-            ]
+            solids = [_heat_medium(medium) for medium in medium_list]
             cond_list = [
-                _heat_conductivity_scalar(medium.heat_spec._reference_conductivity)
-                for medium in medium_list
+                _heat_conductivity_scalar(solid._reference_conductivity)
+                for solid in solids
+                if isinstance(solid, SolidType)
             ]
         elif property == "electric_conductivity":
             cond_mediums = [
@@ -1857,8 +1862,9 @@ class Scene(Tidy3dBaseModel):
 
         cond_medium = None
         SolidType = (SolidSpec, SolidMedium)
-        if property == "heat_conductivity" and isinstance(medium.heat_spec, SolidType):
-            cond_medium = _heat_conductivity_scalar(medium.heat_spec._reference_conductivity)
+        heat = _heat_medium(medium)
+        if property == "heat_conductivity" and isinstance(heat, SolidType):
+            cond_medium = _heat_conductivity_scalar(heat._reference_conductivity)
         elif property == "electric_conductivity" and isinstance(
             medium.charge, ChargeConductorMedium
         ):

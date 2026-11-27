@@ -266,28 +266,25 @@ class Result(Tidy3dBaseModel):
 
         columns = list(self.dims) + val_keys
 
-        if include_aux:
-            if self.aux_values is not None:
-                # Can use [0] for aux keys as the function is assumed producing the same structure of output each run
-                if all(isinstance(auxs, dict) for auxs in self.aux_values):
-                    expanded_data = [
-                        data_row + list(auxs.values())
-                        for data_row, auxs in zip(data, self.aux_values)
-                    ]
-                    aux_keys = list(self.aux_values[0].keys())
-                else:
-                    expanded_data = [
-                        data_row + aux_row for data_row, aux_row in zip(data, self.aux_values)
-                    ]
-                    aux_keys = [f"aux_key_{val}" for val in range(len(self.aux_values[0]))]
-
-                columns = columns + aux_keys
-                data = expanded_data
-
+        if include_aux and self.aux_values is None:
+            raise ValueError(
+                "``include_aux`` is True but no ``aux_values`` were found in the ``Results``."
+            )
+        if include_aux and self.aux_values:
+            # Can use [0] for aux keys as the function is assumed producing the same structure of output each run
+            if all(isinstance(auxs, dict) for auxs in self.aux_values):
+                expanded_data = [
+                    data_row + list(auxs.values()) for data_row, auxs in zip(data, self.aux_values)
+                ]
+                aux_keys = list(self.aux_values[0].keys())
             else:
-                raise ValueError(
-                    "``include_aux`` is True but no ``aux_values`` were found in the ``Results``."
-                )
+                expanded_data = [
+                    data_row + aux_row for data_row, aux_row in zip(data, self.aux_values)
+                ]
+                aux_keys = [f"aux_key_{val}" for val in range(len(self.aux_values[0]))]
+
+            columns = columns + aux_keys
+            data = expanded_data
 
         df = pandas.DataFrame(data=data, columns=columns)
 
@@ -335,14 +332,8 @@ class Result(Tidy3dBaseModel):
                 )
 
         # grab the columns of the data, sorted into coords and values
-        coords_list = []
-        values_list = []
-        for key in df.keys():
-            data_column = df[key]
-            if key in dims:
-                coords_list.append(data_column)
-            else:
-                values_list.append(data_column)
+        coords_list = [df[dim] for dim in dims]
+        values_list = [df[key] for key in df if key not in dims]
 
         # transpose the data and store in Result along with the other attrs (if present)
         coords = np.array(coords_list).T.tolist()
@@ -420,6 +411,8 @@ class Result(Tidy3dBaseModel):
     def delete(self, fn_args: dict[str, float]) -> Result:
         """Delete a specific set of arguments from the result.
 
+        Task execution metadata is retained because multiple result rows can refer to the same task.
+
         Parameters
         ----------
         fn_args : dict[str, float]
@@ -438,6 +431,9 @@ class Result(Tidy3dBaseModel):
 
         new_coords.pop(index)
         new_values.pop(index)
+        aux_values = self.aux_values
+        if aux_values is not None:
+            aux_values = aux_values[:index] + aux_values[index + 1 :]
 
         # ParticleSwarm optimizer doesn't work with updated_copy
         # Creating new result with updated values and coords instead
@@ -448,15 +444,15 @@ class Result(Tidy3dBaseModel):
                 coords=new_coords,
                 output_names=self.output_names,
                 fn_source=self.fn_source,
+                optimizer=self.optimizer,
                 task_names=self.task_names,
                 task_ids=self.task_ids,
                 task_paths=self.task_paths,
-                aux_values=self.aux_values,
-                optimizer=self.optimizer,
+                aux_values=aux_values,
             )
             return new_result
 
-        return self.updated_copy(values=new_values, coords=new_coords)
+        return self.updated_copy(values=new_values, coords=new_coords, aux_values=aux_values)
 
     def add(self, fn_args: dict[str, float], value: Any) -> Result:
         """Add a specific argument and value the result.

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from flexcompute.core._migration.em.schema.tidy3d.plugins.invdes.optimizer import (
+from flexcompute.em.invdes.schema.optimizer import (
     AdamOptimizer as AdamOptimizerTaskInput,
 )
 

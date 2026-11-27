@@ -6,7 +6,7 @@ from enum import Enum
 from typing import TYPE_CHECKING, Any, Literal
 
 import numpy as np
-from pydantic import Field, field_validator, model_validator
+from pydantic import Field, model_validator
 
 from tidy3d.components.base_sim.simulation import AbstractSimulation
 from tidy3d.components.bc_placement import (
@@ -16,17 +16,12 @@ from tidy3d.components.bc_placement import (
     StructureSimulationBoundary,
     StructureStructureInterface,
 )
-from tidy3d.components.geometry.base import Box, Transformed
-from tidy3d.components.geometry.polyslab import PolySlab
-from tidy3d.components.geometry.primitives import Cylinder
-from tidy3d.components.geometry.utils import flatten_groups
+from tidy3d.components.geometry.base import Box
 from tidy3d.components.material.types import StructureMediumType
 from tidy3d.components.medium import Medium
 from tidy3d.components.medium.protected import validate_protected_heat_charge_assets
 from tidy3d.components.scene import Scene
 from tidy3d.components.spice.analysis.dc import ITERATIVE_ONLY_TOLERANCE_FIELDS
-from tidy3d.components.spice.sources.ac import SSACVoltageSource
-from tidy3d.components.spice.sources.dc import DCVoltageSource
 from tidy3d.components.spice.types import (
     ElectricalAnalysisType,
     IsothermalSSACAnalysis,
@@ -37,10 +32,6 @@ from tidy3d.components.spice.types import (
 from tidy3d.components.tcad.analysis.heat_simulation_type import UnsteadyHeatAnalysis
 from tidy3d.components.tcad.boundary.specification import HeatBoundarySpec, HeatChargeBoundarySpec
 from tidy3d.components.tcad.grid import UnstructuredGridType
-from tidy3d.components.tcad.monitors.charge import (
-    SteadyPotentialMonitor,
-)
-from tidy3d.components.tcad.monitors.heat import TemperatureMonitor
 from tidy3d.components.tcad.source.abstract import GlobalHeatChargeSource
 from tidy3d.components.tcad.types import (
     ConvectionBC,
@@ -71,7 +62,6 @@ from tidy3d.components.types import TYPE_TAG_STR, ScalarSymmetry
 from tidy3d.components.types.base import discriminated_union
 from tidy3d.components.viz import add_ax_if_none, equal_aspect
 from tidy3d.constants import VOLUMETRIC_HEAT_RATE, inf
-from tidy3d.exceptions import SetupError
 from tidy3d.log import log
 
 if TYPE_CHECKING:
@@ -96,74 +86,6 @@ ChargeTypes = (
 AnalysisSpecType = ElectricalAnalysisType | UnsteadyHeatAnalysis
 
 
-# Minimum tolerance for cylinder radii
-CYLINDER_RADIUS_TOL = 1e-6
-# Minimum radius as fraction of the larger radius (for tapered cylinders)
-MIN_CYLINDER_RADIUS_FRACTION = 0.01
-
-
-def _get_cylinder_radii_with_meshing_tol(
-    geometry: Cylinder, min_mesh_size: float = 0
-) -> tuple[float, float]:
-    """Get cylinder radii clamped to the minimum meshing tolerance.
-
-    This function clamps small or negative values to a small positive value to ensure
-    valid geometry that can be meshed. The minimum is set relative to the
-    larger radius to ensure meshability while still creating a reasonably sharp
-    tip for tapered cylinders. If ``min_mesh_size`` is provided, radii are also
-    clamped to that value.
-
-    Parameters
-    ----------
-    geometry : Cylinder
-        The cylinder geometry to get radii from.
-    min_mesh_size : float, optional
-        Minimum mesh size from the grid specification. When positive, radii are
-        additionally clamped to this value.
-
-    Returns
-    -------
-    tuple[float, float]
-        ``(r1, r2)`` -- bottom and top radii, clamped to the minimum allowed radius.
-    """
-    r_bottom = geometry.radius_bottom
-    r_top = geometry.radius_top
-    is_tapered = not np.isclose(r_bottom, r_top)
-
-    min_radius = max(
-        CYLINDER_RADIUS_TOL,
-        MIN_CYLINDER_RADIUS_FRACTION * max(abs(r_bottom), abs(r_top)),
-    )
-    if min_mesh_size > 0:
-        min_radius = max(min_radius, min_mesh_size)
-
-    r1 = max(r_bottom, min_radius)
-    r2 = max(r_top, min_radius)
-
-    if is_tapered:
-        if r1 > r_bottom:
-            log.warning(
-                f"Cylinder 'radius_bottom' ({r_bottom:.3e}) is below the minimum "
-                f"radius for meshing ({r1:.3e}). The sidewall angle may be "
-                f"too steep. Will be clamped to {r1:.3e}."
-            )
-        if r2 > r_top:
-            log.warning(
-                f"Cylinder 'radius_top' ({r_top:.3e}) is below the minimum "
-                f"radius for meshing ({r2:.3e}). The sidewall angle may be "
-                f"too steep. Will be clamped to {r2:.3e}."
-            )
-    else:
-        if r1 > r_bottom:
-            log.warning(
-                f"Cylinder 'radius' ({r_bottom:.3e}) is below the minimum "
-                f"radius for meshing ({r1:.3e}). "
-                f"Will be clamped to {r1:.3e}."
-            )
-
-    return r1, r2
-
-
 class TCADAnalysisTypes(str, Enum):
     """Enumeration of the types of simulations currently supported"""
 
@@ -175,26 +97,25 @@ class TCADAnalysisTypes(str, Enum):
 
 class HeatChargeSimulation(AbstractSimulation):
     """
-    Defines thermoelectric simulations.
+    Defines heat, electrical conduction and charge (drift-diffusion) simulations.
 
     Notes
     -----
-        A ``HeatChargeSimulation`` supports different types of simulations. It solves the
-        heat and conduction equations using the Finite-Volume (FV) method. This solver
-        determines the required computation physics according to the simulation scene definition.
-        This is implemented in this way due to the strong multi-physics coupling.
+        A ``HeatChargeSimulation`` solves heat transfer, electrical conduction and charge
+        transport on an unstructured mesh. Which equations are
+        solved follows from the media, sources, boundary conditions and analysis specification
+        of the simulation, as described in the table below.
 
-    The ``HeatChargeSimulation`` can solve multiple physics and the intention is to enable close thermo-electrical coupling.
-
-    Currently, this solver supports steady-state heat conduction where :math:`q` is the heat flux, :math:`k`
-    is the thermal conductivity, and :math:`T` is the temperature.
+    The heat simulation solves heat conduction, steady-state or transient, where :math:`q` is the
+    heat source density, :math:`k` is the thermal conductivity, and :math:`T` is the temperature.
+    In steady state it solves
 
     .. math::
 
         -\\nabla \\cdot (-k \\nabla T) = q
 
-    It is also possible to run transient heat simulations by specifying ``analysis_spec=UnsteadyHeatAnalysis(...)``. This adds
-    the temporal terms to the above equations:
+    A transient heat simulation, set with ``analysis_spec=UnsteadyHeatAnalysis(...)``, adds the
+    temporal term:
 
     .. math::
 
@@ -212,9 +133,9 @@ class HeatChargeSimulation(AbstractSimulation):
         \\text{div}(\\sigma \\cdot \\nabla(\\psi)) = 0
 
 
-    For further details on what equations are solved in ``Charge`` simulations, refer to the :class:`SemiconductorMedium`.
+    The equations solved in ``Charge`` simulations are described in :class:`SemiconductorMedium`.
 
-    Let's understand how the physics solving is determined:
+    The physics solved is determined as follows:
 
         .. list-table::
            :widths: 25 75
@@ -227,13 +148,13 @@ class HeatChargeSimulation(AbstractSimulation):
                boundary conditions, etc. Structures should incorporate materials
                with defined heat properties.
            * - ``Conduction``
-             - The electrical conduction equation is solved with
-               specified boundary conditions such as :class:`VoltageBC`, :class:`CurrentBC`, ...
+             - The electrical conduction equation is solved with :class:`VoltageBC`
+               boundary conditions.
            * - ``Charge``
-             - Drift-diffusion equations are solved for structures containing
-               a defined :class:`SemiconductorMedium`. Insulators with a
-               :class:`ChargeInsulatorMedium` can also be included. For these, only the
-               electric potential field is calculated.
+             - Set by a charge analysis specification such as
+               :class:`SteadyChargeDCAnalysis`. The drift-diffusion equations are solved
+               in structures with a :class:`SemiconductorMedium`, and only the Poisson
+               equation in insulators with a :class:`ChargeInsulatorMedium`.
 
     Examples
     --------
@@ -308,10 +229,8 @@ class HeatChargeSimulation(AbstractSimulation):
     ...         dl=0.05, min_edges_per_circumference=15, min_edges_per_side=2
     ...     ),
     ...     boundary_spec=[bc_v1, bc_v2],
-    ...     analysis_spec=td.IsothermalSteadyChargeDCAnalysis(
-    ...         tolerance_settings=td.ChargeToleranceSpec(),
-    ...         convergence_dv=10),
-    ...     )
+    ...     analysis_spec=td.IsothermalSteadyChargeDCAnalysis(),
+    ... )
 
 
     Coupling between ``Heat`` and electrical ``Conduction`` simulations is currently limited to 1-way.
@@ -377,170 +296,62 @@ class HeatChargeSimulation(AbstractSimulation):
         "at the simulation center of each axis, respectively. "
         "Each element can be ``0`` (symmetry off) or ``1`` (symmetry on). "
         "The accelerated solver reports :class:`.DeviceCharacteristics` for the whole device, "
-        "while the CPU solver reports them for the simulated portion.",
+        "and the legacy solver for the simulated part.",
     )
 
     analysis_spec: AnalysisSpecType | None = Field(
         default=None,
         discriminator=TYPE_TAG_STR,
         title="Analysis specification.",
-        description="The `analysis_spec` is used to specify the type of simulation. Currently, it is used to "
-        "specify Charge simulations or transient Heat simulations.",
+        description="Type of analysis of the simulation: a charge analysis or a transient "
+        "heat analysis.",
     )
 
     use_accelerated_solver: bool = Field(
         default=True,
         title="Use accelerated solver.",
-        description="Controls the solver used for charge simulations. When ``True`` "
-        "(default), the GPU accelerated charge solver is used. Set to ``False`` "
-        "to use the CPU charge solver instead; this is rejected when the simulation uses "
-        "a feature available only on the GPU accelerated solver, such as ``MasettiMobility``. "
-        "The flag applies only to charge simulations: heat and conduction simulations "
-        "always run on the GPU accelerated solver, so ``False`` is not allowed for them.",
+        description="Selects the solver of a charge simulation. ``True`` (the default) "
+        "selects the accelerated solver and ``False`` the legacy solver. The legacy solver "
+        "does not support many features, such as ``MasettiMobility``, and will be removed in "
+        "a future version of Tidy3D. We recommend the accelerated solver. See "
+        ":ref:`charge-accelerated-only-features`. Heat and "
+        "conduction simulations always run on the accelerated solver and do not accept "
+        "``False``.",
     )
 
-    linear_solver: Literal["iterative", "direct"] = Field(
-        default="iterative",
+    linear_solver: Literal["iterative", "direct"] | None = Field(
+        default=None,
         title="Linear solver",
-        description="Selects how the linear system arising at each nonlinear iteration is "
-        "solved, in every solver this simulation runs. ``'iterative'`` (the default) uses a "
-        "preconditioned Krylov method. ``'direct'`` factorizes the system matrix instead, "
-        "which removes linear-solver error as a cause of nonlinear stall and is therefore "
-        "more robust on cases where the iterative solver converges slowly or fails; in "
-        "exchange it needs substantially more memory, increasingly so as the mesh grows, "
-        "and can be slower. One setting covers the whole run: a charge analysis that also "
-        "solves for the lattice temperature uses the same back-end for the coupled heat "
-        "solve, and the two factorizations are sized together before either is allocated. "
-        "On a charge analysis the iterative-solver settings in ``ChargeToleranceSpec`` "
-        "(``max_iters``, ``preconditioner_iterations``, ``linear_rel_tol``) are ignored when "
-        "``'direct'`` is selected. A charge analysis requires the accelerated solver.",
+        description="Selects how the linear system of each nonlinear iteration is solved. "
+        "``'direct'`` factorizes the matrix. It converges most reliably and needs "
+        "considerably more memory, increasingly so as the mesh grows. ``'iterative'`` "
+        "solves the system approximately and needs less memory. ``None`` (the default) "
+        "selects ``'direct'`` for a charge simulation on the accelerated solver and "
+        "``'iterative'`` otherwise. The setting applies to every solve of the simulation, "
+        "including the heat solve of a charge analysis that also solves the lattice "
+        "temperature and the small-signal solve of a small-signal analysis. With "
+        "``'direct'``, a small-signal analysis whose factorization does not fit in the "
+        "memory of the run is skipped with a warning. The iterative-solver settings of "
+        "``ChargeToleranceSpec`` (``max_iters``, ``preconditioner_iterations`` and "
+        "``linear_rel_tol``) apply to the DC solve with ``'iterative'`` only. The direct "
+        "solver ignores them, and the iterative small-signal solve has fixed settings. A "
+        "charge simulation that is too large to run is rejected with an error after "
+        "meshing, which suggests ``'iterative'`` when the run would fit with it. The legacy "
+        "solver always solves directly and ignores this field.",
     )
-
-    @field_validator("structures")
-    @classmethod
-    def _check_unsupported_geometries(cls, val: tuple[Structure, ...]) -> tuple[Structure, ...]:
-        """Error if structures contain unsupported yet geometries."""
-        for ind, structure in enumerate(val):
-            bbox = structure.geometry.bounding_box
-            if any(s == 0 for s in bbox.size):
-                raise SetupError(
-                    f"'HeatSimulation' does not currently support structures with dimensions of zero size ('structures[{ind}]')."
-                )
-            for geometry in flatten_groups(
-                structure.geometry, flatten_nonunion_type=True, flatten_transformed=True
-            ):
-                base_geometry = geometry.geometry if isinstance(geometry, Transformed) else geometry
-                if isinstance(base_geometry, PolySlab) and base_geometry._has_arc_segments:
-                    raise SetupError(
-                        f"'HeatChargeSimulation' does not currently support arc segments in "
-                        f"'PolySlab' geometries ('structures[{ind}]'). Set all 'bulges' to 0 "
-                        "to use a straight-edge polyslab."
-                    )
-        return val
-
-    @field_validator("structures")
-    @classmethod
-    def _warn_small_cylinder_radius(cls, val: tuple[Structure, ...]) -> tuple[Structure, ...]:
-        """Warn if any Cylinder geometry has radius too small for meshing."""
-        for structure in val:
-            for geometry in flatten_groups(
-                structure.geometry, flatten_nonunion_type=True, flatten_transformed=True
-            ):
-                # Unwrap Transformed to get the base geometry
-                base_geometry = geometry.geometry if isinstance(geometry, Transformed) else geometry
-                if isinstance(base_geometry, Cylinder):
-                    _get_cylinder_radii_with_meshing_tol(base_geometry)
-        return val
 
     @model_validator(mode="after")
     def _run_after_validators(self) -> Self:
         """Run post-init validations in an explicit, dependency-aware order."""
-        self._call_with_validation_loc(("structures",), super()._run_after_validators)
-        self._call_with_validation_loc(("structures",), self._structures_not_at_edges)
-        self._call_with_validation_loc(("structures",), self._validate_scene)
         self._call_with_validation_loc(("linear_solver",), self._warn_direct_linear_solver)
         return self
 
     def validate_pre_upload(self) -> None:
         """Validate the fully initialized heat/charge simulation before web upload."""
         validate_protected_heat_charge_assets(self)
-        self._validate_charge_cartesian_monitors()
+        from tidy3d.em.translate.heat_charge.validation import validate_pre_upload
 
-    @field_validator("size")
-    @classmethod
-    def _check_zero_dim_domain(cls, val: Any) -> Any:
-        """Error if heat domain have zero dimensions."""
-
-        dim_names = ["x", "y", "z"]
-        zero_dimensions = [False, False, False]
-        zero_dim_str = ""
-        for n, v in enumerate(val):
-            if v == 0:
-                zero_dimensions[n] = True
-                zero_dim_str += f"{dim_names[n]}- "
-
-        num_zero_dims = np.sum(zero_dimensions)
-
-        if num_zero_dims > 1:
-            mssg = f"The current 'HeatChargeSimulation' has zero size along the {zero_dim_str}dimensions. "
-            mssg += "Only 2- and 3-D simulations are currently supported."
-            raise SetupError(mssg)
-
-        return val
-
-    def _swept_bc_indices(self) -> list[int]:
-        """Indices of the contact entries that sweep more than one voltage or current.
-
-        Both DC and SSAC sources carry a DC sweep array, and a ``CurrentBC`` sweeps
-        its current; counting only one type would admit an ambiguous two-sweep setup.
-        """
-        return [
-            i
-            for i, bc in enumerate(self.boundary_spec)
-            if (
-                isinstance(bc.condition, VoltageBC)
-                and isinstance(bc.condition.source, (DCVoltageSource, SSACVoltageSource))
-                and len(bc.condition.source.voltage) > 1
-            )
-            or self._is_current_sweep(i)
-        ]
-
-    def _is_current_sweep(self, index: int) -> bool:
-        """Whether ``boundary_spec[index]`` is a ``CurrentBC`` with more than one current."""
-        condition = self.boundary_spec[index].condition
-        return isinstance(condition, CurrentBC) and np.size(condition.source.current) > 1
-
-    def _validate_charge_cartesian_monitors(self) -> None:
-        """Reject a Cartesian monitor that a Charge simulation cannot record.
-
-        Charge simulations record Cartesian data only for a ``SteadyPotentialMonitor`` in a 3D
-        simulation at a single bias point.
-        """
-        if TCADAnalysisTypes.CHARGE not in self._get_simulation_types():
-            return
-
-        for idx, mnt in enumerate(self.monitors):
-            if not isinstance(mnt, (SteadyPotentialMonitor, TemperatureMonitor)):
-                continue
-            if mnt.unstructured:
-                continue
-            if isinstance(mnt, TemperatureMonitor):
-                reason = "Charge simulations record temperature only on the unstructured grid"
-            elif self.zero_dims:
-                reason = "2D Charge simulations record no Cartesian data"
-            elif len(self._dc_voltages) > 1 or len(self._dc_currents) > 1:
-                reason = "Cartesian data covers one bias point and this simulation sweeps the bias"
-            else:
-                continue
-            self._raise_validation_error_at_loc(
-                f"Monitor '{mnt.name}' of type '{type(mnt).__name__}' sets "
-                f"'unstructured=False', which is not supported here: {reason}. Set "
-                "'unstructured=True' and, where a Cartesian grid is needed, resample the recorded "
-                "field with 'to_spatial_data_array()' on the monitor data, passing 'voltage' to "
-                "pick a bias point.",
-                "monitors",
-                idx,
-            )
+        validate_pre_upload(self)
 
     @equal_aspect
     @add_ax_if_none
@@ -776,13 +587,7 @@ class HeatChargeSimulation(AbstractSimulation):
 
         # clean up the axis display
         ax = self.add_ax_lims(axis=axis, ax=ax)
-        ax = Scene._set_plot_bounds(bounds=self.simulation_bounds, ax=ax, x=x, y=y, z=z)
-        # Add the default axis labels, tick labels, and title
-        ax = Box.add_ax_labels_and_title(
-            ax=ax, x=x, y=y, z=z, plot_length_units=self.plot_length_units
-        )
-
-        return ax
+        return self._set_plot_bounds_and_labels(ax=ax, x=x, y=y, z=z)
 
     def _get_bc_plot_params(self, boundary_spec: HeatChargeBoundarySpec) -> PlotParams:
         """Constructs the plot parameters for given boundary conditions."""
@@ -1065,8 +870,9 @@ class HeatChargeSimulation(AbstractSimulation):
         # get structures in the plane and present named structures and media
         shapes = []  # structure name, structure medium, shape, bounds
         for structure in structures:
-            # get list of Shapely shapes that intersect at the plane
-            shapes_plane = plane.intersections_with(structure.geometry)
+            # Preserve shared interfaces: independently snapping structures can open tiny gaps
+            # and assign boundary conditions to the wrong medium pair.
+            shapes_plane = plane.intersections_with(structure.geometry, cleanup=False)
 
             # append each of them and their medium information to the list of shapes
             for shape in shapes_plane:
@@ -1196,12 +1002,7 @@ class HeatChargeSimulation(AbstractSimulation):
 
         # clean up the axis display
         ax = self.add_ax_lims(axis=axis, ax=ax)
-        ax = Scene._set_plot_bounds(bounds=self.simulation_bounds, ax=ax, x=x, y=y, z=z)
-        # Add the default axis labels, tick labels, and title
-        ax = Box.add_ax_labels_and_title(
-            ax=ax, x=x, y=y, z=z, plot_length_units=self.plot_length_units
-        )
-        return ax
+        return self._set_plot_bounds_and_labels(ax=ax, x=x, y=y, z=z)
 
     def _add_source_cbar(self, ax: Ax, property: str = "heat_conductivity") -> None:
         """Add colorbar for heat sources."""
@@ -1359,55 +1160,18 @@ class HeatChargeSimulation(AbstractSimulation):
 
         return simulation_types
 
-    @property
-    def _dc_voltages(self) -> list[float]:
-        """DC bias voltages the charge solver computes steady-state solutions at.
-
-        The sweep array of a ``VoltageBC`` if present (validation permits at most
-        one), else the single requested bias, else empty. ``SSACVoltageSource``
-        carries DC operating points and sweeps the same way.
-        """
-        voltages: list[float] = []
-        for bc in self.boundary_spec:
-            if isinstance(bc.condition, VoltageBC) and isinstance(
-                bc.condition.source, (DCVoltageSource, SSACVoltageSource)
-            ):
-                if len(bc.condition.source.voltage) > len(voltages):
-                    voltages = [float(v) for v in bc.condition.source.voltage]
-        return voltages
-
-    @property
-    def _dc_currents(self) -> list[float]:
-        """Currents of the swept ``CurrentBC`` (validation permits one sweep), else empty."""
-        for index in self._swept_bc_indices():
-            if self._is_current_sweep(index):
-                current = self.boundary_spec[index].condition.source.current
-                return [float(c) for c in np.atleast_1d(current)]
-        return []
-
     def _warn_direct_linear_solver(self) -> Self:
-        """Warn about the direct solver's cost, and about the settings it ignores.
+        """Warn when the direct solver ignores iterative settings the user changed.
 
-        Both warn rather than raise: neither is a misconfiguration, and the direct path is
-        chosen precisely when robustness is worth paying for. The ignored-settings warning
-        exists because a user who raised the iterative limits to chase a stall, then
-        switched to ``'direct'`` to fix it, would otherwise never learn that the first half
-        of that change stopped doing anything. It is charge-only: the heat and conduction
-        solvers take their iterative settings from the backend, not from the simulation.
+        A user who raised the iterative limits to chase a stall would otherwise never learn
+        that the direct solver, the charge default, does not read them. It is charge-only:
+        the heat and conduction solvers take their iterative settings from the backend, not
+        from the simulation. It warns rather than raises, since nothing is misconfigured.
         """
-        if self.linear_solver != "direct":
-            return self
-
-        log.warning(
-            "linear_solver='direct' factorizes the system matrix instead of iterating "
-            "on it. This is more robust where the iterative solver converges slowly or "
-            "fails, but it uses considerably more memory, particularly on large meshes, "
-            "and can be slower.",
-            # 'updated_copy' re-validates, so a bias sweep would repeat this per point
-            log_once=True,
-        )
-
+        # The CPU charge solver ignores 'linear_solver' and reads 'max_iters' itself.
         if not isinstance(self.analysis_spec, SteadyChargeDCAnalysis):
+            return self
+        if not self.use_accelerated_solver or self.linear_solver == "iterative":
             return self
 
         tolerance_settings = self.analysis_spec.tolerance_settings
@@ -1421,7 +1185,8 @@ class HeatChargeSimulation(AbstractSimulation):
             log.warning(
                 f"{', '.join(ignored)} in 'ChargeToleranceSpec' "
                 f"{'configure' if len(ignored) > 1 else 'configures'} the iterative linear "
-                "solver and will be ignored with linear_solver='direct'.",
+                "solver and will be ignored by the direct linear solver, the default for "
+                "charge simulations. Set 'linear_solver=\"iterative\"' to use them.",
                 log_once=True,
             )
         return self

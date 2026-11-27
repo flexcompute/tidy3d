@@ -13,6 +13,7 @@ from pydantic import (
 from tidy3d.components.geometry.base import Box
 from tidy3d.components.grid.corner_finder import CornerFinderSpec
 from tidy3d.components.types import Axis
+from tidy3d.em.translate.grid import core_schema
 
 from .grid_refinement import GridRefinement
 
@@ -144,80 +145,18 @@ class LayerRefinementSpec(Box):
 
 from .construction import from_bounds, from_layer_bounds, from_structures  # noqa: E402
 from .edges import (  # noqa: E402
-    _edge_run_override_structure,
-    _is_inplane_bounded,
-    _override_structures_edges,
-    _polygon_rings_2d,
-    _small_geometry_measurement_overrides,
-    _unpop_axis,
     generate_override_structures,
     generate_snapping_points,
     suggested_dl_min,
 )
-from .gaps import (  # noqa: E402
-    _find_vertical_intersections,
-    _generate_horizontal_snapping_lines,
-    _process_poly,
-    _process_slice,
-    _resolve_gaps,
-)
-from .inplane import (  # noqa: E402
-    _connected_components,
-    _corners,
-    _corners_and_convexity_2d,
-    _dl_min_from_smallest_feature,
-    _inplane_footprint_box,
-    _inplane_inside,
-    _inplane_override_from_bbox,
-    _layer_box,
-    _merged_geos,
-    _override_structures_along_axis,
-    _override_structures_inplane,
-    _snapping_points_along_axis,
-    _union_inplane_overrides,
-    _union_same_dl_overrides,
-)
-from .properties import (  # noqa: E402
-    _corner_refinement,
-    _edge_refinement,
-    _inplane_merge_needed,
-    center_axis,
-    length_axis,
-)
+from .properties import center_axis, length_axis  # noqa: E402
 
+LayerRefinementSpec._core_schema = core_schema
 LayerRefinementSpec.from_layer_bounds = classmethod(from_layer_bounds)
 LayerRefinementSpec.from_bounds = classmethod(from_bounds)
 LayerRefinementSpec.from_structures = classmethod(from_structures)
 LayerRefinementSpec.length_axis = property(length_axis)
 LayerRefinementSpec.center_axis = property(center_axis)
-LayerRefinementSpec._edge_refinement = property(_edge_refinement)
-LayerRefinementSpec._inplane_merge_needed = property(_inplane_merge_needed)
-LayerRefinementSpec._corner_refinement = _corner_refinement
-LayerRefinementSpec._polygon_rings_2d = staticmethod(_polygon_rings_2d)
-LayerRefinementSpec._edge_run_override_structure = _edge_run_override_structure
-LayerRefinementSpec._override_structures_edges = _override_structures_edges
-LayerRefinementSpec._small_geometry_measurement_overrides = _small_geometry_measurement_overrides
-LayerRefinementSpec._is_inplane_bounded = _is_inplane_bounded
-LayerRefinementSpec._unpop_axis = _unpop_axis
 LayerRefinementSpec.suggested_dl_min = suggested_dl_min
 LayerRefinementSpec.generate_snapping_points = generate_snapping_points
 LayerRefinementSpec.generate_override_structures = generate_override_structures
-LayerRefinementSpec._inplane_inside = _inplane_inside
-LayerRefinementSpec._layer_box = _layer_box
-LayerRefinementSpec._merged_geos = _merged_geos
-LayerRefinementSpec._corners_and_convexity_2d = _corners_and_convexity_2d
-LayerRefinementSpec._dl_min_from_smallest_feature = _dl_min_from_smallest_feature
-LayerRefinementSpec._corners = _corners
-LayerRefinementSpec._snapping_points_along_axis = property(_snapping_points_along_axis)
-LayerRefinementSpec._override_structures_inplane = _override_structures_inplane
-LayerRefinementSpec._union_inplane_overrides = _union_inplane_overrides
-LayerRefinementSpec._union_same_dl_overrides = _union_same_dl_overrides
-LayerRefinementSpec._inplane_footprint_box = _inplane_footprint_box
-LayerRefinementSpec._connected_components = staticmethod(_connected_components)
-LayerRefinementSpec._inplane_override_from_bbox = _inplane_override_from_bbox
-LayerRefinementSpec._override_structures_along_axis = _override_structures_along_axis
-LayerRefinementSpec._find_vertical_intersections = _find_vertical_intersections
-LayerRefinementSpec._process_poly = _process_poly
-LayerRefinementSpec._process_slice = _process_slice
-LayerRefinementSpec._generate_horizontal_snapping_lines = _generate_horizontal_snapping_lines
-LayerRefinementSpec._resolve_gaps = _resolve_gaps

@@ -11,7 +11,8 @@ from tidy3d.components.types import TYPE_TAG_STR
 
 
 class HeatChargeBoundarySpec(Tidy3dBaseModel):
-    """Heat-Charge boundary conditions specification.
+    """Boundary condition of a heat, conduction or charge simulation: a condition and the
+    placement where it applies.
 
     Example
     -------

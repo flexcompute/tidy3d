@@ -10,7 +10,8 @@ from typing import TYPE_CHECKING, Any, ParamSpec, TypeVar
 
 import numpy as np
 import xarray as xr
-from flexcompute.core._migration.em.numerical.raw import grid as grid_numerics
+from flexcompute.em.numerical.raw import grid as grid_numerics
+from flexcompute.em.numerical.raw import mode as mode_numerics
 from pydantic import Field, field_validator
 
 from tidy3d._runtime import always_validate
@@ -51,6 +52,7 @@ from tidy3d.components.grid.snapping import (
 from tidy3d.components.medium import (
     FullyAnisotropicMedium,
     LossyMetalMedium,
+    Medium,
 )
 from tidy3d.components.medium.protected import assert_no_protected_media
 from tidy3d.components.microwave.data.dataset import (
@@ -65,7 +67,6 @@ from tidy3d.components.microwave.path_integrals.factory import (
     make_path_integrals,
     make_path_integrals_for_terminal,
 )
-from tidy3d.components.microwave.path_integrals.mode_plane_analyzer import ModePlaneAnalyzer
 from tidy3d.components.monitor import ModeMonitor, ModeSolverMonitor
 from tidy3d.components.scene import Scene
 from tidy3d.components.simulation import Simulation
@@ -75,13 +76,7 @@ from tidy3d.components.subpixel_spec import SurfaceImpedance
 from tidy3d.components.types import ArrayComplex3D, Direction, EMField, FreqArray
 from tidy3d.components.types.base import TYPE_TAG_STR, discriminated_union
 from tidy3d.components.types.mode_spec import ModeSpecType
-from tidy3d.components.validators import (
-    validate_colocated_integration,
-    validate_freqs_min,
-    validate_freqs_not_empty,
-)
 from tidy3d.components.viz import make_ax, plot_params_pml
-from tidy3d.config import config
 from tidy3d.constants import C_0, fp_eps
 from tidy3d.exceptions import SetupError, ValidationError
 from tidy3d.log import log
@@ -155,13 +150,23 @@ MODE_MONITOR_NAME = "<<<MODE_SOLVER_MONITOR>>>"
 # Warning for field intensity at edges over total field intensity larger than this value
 FIELD_DECAY_CUTOFF = 1e-2
 
-# Maximum allowed size of the field data produced by the mode solver
-MAX_MODES_DATA_SIZE_GB = 20
-
 
 MODE_SIMULATION_TYPE = discriminated_union(Simulation | EMESimulation)
 MODE_SIMULATION_DATA_TYPE = discriminated_union(SimulationData | EMESimulationData)
 MODE_PLANE_TYPE = discriminated_union(Box | ModeSource | ModeMonitor | ModeSolverMonitor)
+
+MODE_SOLVER_DEPRECATION_MESSAGE = (
+    "Running a 'ModeSolver' is deprecated; 'ModeSolver' and 'plugins.mode.web' will be removed "
+    "from the public API in Tidy3D 3.0. Use 'ModeSimulation' instead, for example "
+    "'ModeSimulation.from_simulation(simulation, plane=..., mode_spec=..., freqs=...)', "
+    "and run it with 'web.run(...)' or 'run_local()'."
+)
+
+
+def warn_mode_solver_deprecated() -> None:
+    """Warn once that running a :class:`.ModeSolver` directly is deprecated."""
+    log.warning(MODE_SOLVER_DEPRECATION_MESSAGE, log_once=True)
+
 
 # When using ``angle_rotation`` without a bend, use a very large effective radius
 EFFECTIVE_RADIUS_FACTOR = 10_000
@@ -252,8 +257,6 @@ class ModeSolver(Tidy3dBaseModel):
         "fields to Yee cell positions for integration.",
     )
 
-    _colocated_integration_validator = validate_colocated_integration()
-
     conjugated_dot_product: bool = Field(
         default=True,
         title="Conjugated Dot Product",
@@ -288,9 +291,6 @@ class ModeSolver(Tidy3dBaseModel):
         if val.size.count(0.0) != 1:
             raise ValidationError(f"ModeSolver plane must be planar, given size={val}")
         return val
-
-    _freqs_not_empty = validate_freqs_not_empty()
-    _freqs_lower_bound = validate_freqs_min()
 
     @staticmethod
     def _rotation_validation_freqs(mode_object: ModeSource | AbstractModeMonitor) -> FreqArray:
@@ -575,19 +575,20 @@ class ModeSolver(Tidy3dBaseModel):
         Note
         ----
         By default, this method does not use subpixel averaging, which may reduce accuracy.
-        For better accuracy, either use the remote mode solver via ``tidy3d.web.run(...)``
-        or install ``tidy3d-extras`` (``pip install "tidy3d[extras]"``) and set
+        For better accuracy, either run a :class:`.ModeSimulation` with the remote mode solver
+        via ``tidy3d.web.run(...)`` or install ``tidy3d-extras`` (``pip install "tidy3d[extras]"``) and set
         ``config.simulation.use_local_subpixel = True``. See
         :attr:`SimulationConfig.use_local_subpixel \
 <tidy3d.config.sections.SimulationConfig.use_local_subpixel>`
         for details.
         """
+        warn_mode_solver_deprecated()
         assert_no_protected_media(self, "local ModeSolver.solve()")
         # only warn if tidy3d-extras local subpixel is not enabled
         if not tidy3d_extras["use_local_subpixel"]:
             log.warning(
-                "Use the remote mode solver with subpixel averaging for better accuracy through "
-                "'tidy3d.web.run(...)' or the deprecated 'tidy3d.plugins.mode.web.run(...)'. "
+                "For better accuracy, use the remote mode solver with subpixel averaging by "
+                "running a 'ModeSimulation' with 'web.run(...)'. "
                 "Alternatively, you can install the package 'tidy3d-extras' using "
                 "'pip install \"tidy3d[extras]\"' and set 'config.simulation.use_local_subpixel=True'.",
                 log_once=True,
@@ -1536,7 +1537,7 @@ class ModeSolver(Tidy3dBaseModel):
 
     def _generate_transmission_line_data(
         self, mode_solver_data: MicrowaveModeSolverData
-    ) -> TransmissionLineDataset:
+    ) -> TransmissionLineDataset | None:
         """Generate transmission line data from mode solver data using path integrals.
 
         Parameters
@@ -1546,23 +1547,28 @@ class ModeSolver(Tidy3dBaseModel):
 
         Returns
         -------
-        TransmissionLineDataset
+        TransmissionLineDataset | None
             Dataset containing characteristic impedance, voltage coefficients, and current coefficients.
+            Modes whose impedance specification is None contain NaN values.
+            Returns None when all impedance specifications are None.
         """
         voltage_integrals, current_integrals = self._make_path_integrals()
+        if len(voltage_integrals) == 1 and self.mode_spec.num_modes > 1:
+            voltage_integrals = voltage_integrals * self.mode_spec.num_modes
+            current_integrals = current_integrals * self.mode_spec.num_modes
+        active_modes = [
+            i
+            for i in range(self.mode_spec.num_modes)
+            if voltage_integrals[i] is not None or current_integrals[i] is not None
+        ]
+        if not active_modes:
+            return None
         # Need to operate on the full symmetry expanded fields
         mode_solver_data_expanded = mode_solver_data.symmetry_expanded_copy
         Z0_list = []
         V_list = []
         I_list = []
-        if len(voltage_integrals) == 1 and self.mode_spec.num_modes > 1:
-            voltage_integrals = voltage_integrals * self.mode_spec.num_modes
-            current_integrals = current_integrals * self.mode_spec.num_modes
-        for mode_index in range(self.mode_spec.num_modes):
-            vi = voltage_integrals[mode_index]
-            ci = current_integrals[mode_index]
-            if vi is None and ci is None:
-                continue
+        for mode_index in active_modes:
             impedance_calc = ImpedanceCalculator(
                 voltage_integral=voltage_integrals[mode_index],
                 current_integral=current_integrals[mode_index],
@@ -1574,11 +1580,13 @@ class ModeSolver(Tidy3dBaseModel):
             Z0_list.append(Z0)
             V_list.append(voltage)
             I_list.append(current)
-        all_mode_Z0 = xr.concat(Z0_list, dim="mode_index")
+        # Keep modes with None specifications aligned for later reordering and interpolation.
+        mode_indices = mode_solver_data.n_complex.mode_index
+        all_mode_Z0 = xr.concat(Z0_list, dim="mode_index").reindex(mode_index=mode_indices)
         all_mode_Z0 = _make_impedance_data_array(all_mode_Z0)
-        all_mode_V = xr.concat(V_list, dim="mode_index")
+        all_mode_V = xr.concat(V_list, dim="mode_index").reindex(mode_index=mode_indices)
         all_mode_V = _make_voltage_data_array(all_mode_V)
-        all_mode_I = xr.concat(I_list, dim="mode_index")
+        all_mode_I = xr.concat(I_list, dim="mode_index").reindex(mode_index=mode_indices)
         all_mode_I = _make_current_data_array(all_mode_I)
         return TransmissionLineDataset(
             Z0=all_mode_Z0, voltage_coeffs=all_mode_V, current_coeffs=all_mode_I
@@ -1856,6 +1864,8 @@ class ModeSolver(Tidy3dBaseModel):
     ) -> MicrowaveModeSolverData:
         """Calculate and add microwave data to ``mode_solver_data`` which uses the path specifications."""
         mw_data = self._generate_transmission_line_data(mode_solver_data)
+        if mw_data is None:
+            return mode_solver_data
         return mode_solver_data.updated_copy(transmission_line_data=mw_data)
 
     def _add_microwave_terminal_data(
@@ -1865,7 +1875,7 @@ class ModeSolver(Tidy3dBaseModel):
         mw_data = self._generate_transmission_line_terminal_data(mode_solver_data)
         return mode_solver_data.updated_copy(transmission_line_terminal_data=mw_data)
 
-    @cached_property
+    @property
     def data(self) -> ModeSolverDataType:
         """:class:`.ModeSolverData` containing the field and effective index data.
 
@@ -1874,8 +1884,13 @@ class ModeSolver(Tidy3dBaseModel):
         ModeSolverDataType
             A mode solver data type object containing the effective index and mode fields.
         """
-        mode_solver_data = self.data_raw
-        return mode_solver_data.symmetry_expanded_copy
+        warn_mode_solver_deprecated()
+        return self._data
+
+    @cached_property
+    def _data(self) -> ModeSolverDataType:
+        """Symmetry-expanded data, without the deprecation warning, for internal callers."""
+        return self.data_raw.symmetry_expanded_copy
 
     @cached_property
     def sim_data(self) -> MODE_SIMULATION_DATA_TYPE:
@@ -1886,7 +1901,7 @@ class ModeSolver(Tidy3dBaseModel):
         SimulationData
             :class:`.SimulationData` object containing the effective index and mode fields.
         """
-        monitor_data = self.data
+        monitor_data = self._data
         new_monitors = (*self.simulation.monitors, monitor_data.monitor)
         new_simulation = self.simulation.copy(update={"monitors": new_monitors})
         if isinstance(new_simulation, Simulation):
@@ -1900,13 +1915,22 @@ class ModeSolver(Tidy3dBaseModel):
             "'AbstractSimulationData' type."
         )
 
+    @supports_local_subpixel
     def _get_epsilon(self, freq: float) -> ArrayComplex4D:
         """Compute the epsilon tensor in the plane. Order of components is xx, xy, xz, yx, etc."""
-        eps_keys = ["Ex", "Exy", "Exz", "Eyx", "Ey", "Eyz", "Ezx", "Ezy", "Ez"]
-        eps_tensor = [
-            self.simulation.epsilon_on_grid(self._solver_grid, key, freq) for key in eps_keys
-        ]
-        return np.stack(eps_tensor, axis=0)
+        # Ordinary isotropic media have exactly zero off-diagonal components.
+        # Converted 2D materials and lumped elements must keep the general path.
+        # The decorator resolves the flag for direct calls; subpixel interfaces can be nondiagonal.
+        diagonal_only = (
+            not tidy3d_extras["use_local_subpixel"]
+            and type(self.simulation.medium) is Medium
+            and all(type(structure.medium) is Medium for structure in self.simulation.structures)
+            and not self.simulation._contains_converted_volumetric_structures
+        )
+        return mode_numerics.epsilon_tensor(
+            lambda key: self.simulation.epsilon_on_grid(self._solver_grid, key, freq),
+            diagonal_only=diagonal_only,
+        )
 
     @staticmethod
     def _tensorial_material_profile_modal_plane_tranform(
@@ -2267,7 +2291,7 @@ class ModeSolver(Tidy3dBaseModel):
             """Signed offsets from the plane to its adjacent grid pair.
 
             The pure pair selection -- closest point, side choice, and the in-range clamp
-            for near-boundary planes -- is shared in ``flexcompute.core._migration.em.numerical.raw.grid``; an
+            for near-boundary planes -- is shared in ``flexcompute.em.numerical.raw.grid``; an
             unbracketed clamped pair is detected and declined in
             ``_grid_correction_factors``.
             """
@@ -2704,7 +2728,7 @@ class ModeSolver(Tidy3dBaseModel):
 
         sim_data = self.sim_data
         return sim_data.plot_field(
-            field_monitor_name=self.data.monitor.name,
+            field_monitor_name=self._data.monitor.name,
             field_name=field_name,
             val=val,
             scale=scale,
@@ -3154,46 +3178,11 @@ class ModeSolver(Tidy3dBaseModel):
 
         return a_center, h_lim, v_lim, t_axes
 
-    def _validate_modes_size(self) -> None:
-        """Make sure that the total size of the modes fields is not too large."""
-        if config.simulation.skip_size_checks:
-            return
-
-        monitor = self.to_mode_solver_monitor(name=MODE_MONITOR_NAME)
-        num_cells = self.simulation._monitor_num_cells(monitor)
-        # size in GB
-        total_size = monitor._storage_size_solver(num_cells=num_cells, tmesh=[]) / 1e9
-        if total_size > MAX_MODES_DATA_SIZE_GB:
-            raise SetupError(
-                f"Mode solver has {total_size:.2f}GB of estimated storage, "
-                f"a maximum of {MAX_MODES_DATA_SIZE_GB:.2f}GB is allowed. Consider making the "
-                "mode plane smaller, or decreasing the resolution or number of requested "
-                "frequencies or modes."
-            )
-
-    def _validate_auto_impedance_spec(self) -> None:
-        """Raise error if the microwave mode specification with ``AutoImpedanceSpec`` will
-        fail to instantiate."""
-        if not self._has_microwave_mode_spec:
-            return
-        self.mode_spec._validate_auto_impedance_setup(
-            center=self.plane.center,
-            size=self.plane.size,
-            colocate=self.colocate,
-            volumetric_structures=self.simulation.volumetric_structures,
-            grid=self.simulation.grid,
-            symmetry=self.simulation.symmetry,
-            simulation_geometry=self.simulation.simulation_geometry,
-            label=" for mode solver",
-            interior_disjoint_geometries=ModePlaneAnalyzer.apply_interior_disjoint_geometries(
-                self.simulation.structure_priority_mode
-            ),
-        )
-
     def validate_pre_upload(self) -> None:
         """Validate the fully initialized mode solver is ok for upload to our servers."""
-        self._validate_modes_size()
-        self._validate_auto_impedance_spec()
+        from tidy3d.em.translate.mode_solver.validation import validate_pre_upload
+
+        validate_pre_upload(self)
 
     @cached_property
     def reduced_simulation_copy(self) -> Self:
@@ -3312,7 +3301,7 @@ class ModeSolver(Tidy3dBaseModel):
             of a remote mode solver run.
         """
         self._cached_properties["data_raw"] = data
-        self._cached_properties.pop("data", None)
+        self._cached_properties.pop("_data", None)
         self._cached_properties.pop("sim_data", None)
 
     def plot_3d(self, width: int = 800, height: int = 800) -> None:

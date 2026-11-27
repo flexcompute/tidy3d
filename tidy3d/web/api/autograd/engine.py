@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
-from flexcompute.core._migration.em.derivatives import (
+from flexcompute.em.derivatives import (
     BoundaryShapeKernel,
     CollarKernel,
     write_program,
@@ -17,7 +17,7 @@ from tidy3d.components.autograd.field_map import TracerKeys
 from tidy3d.components.simulation import constants as simulation_constants
 from tidy3d.components.workflow import Workflow
 from tidy3d.exceptions import AdjointError, DataError, WebError
-from tidy3d.web.api import webapi
+from tidy3d.web.api import local_backend, webapi
 from tidy3d.web.api.container import Batch, Job
 from tidy3d.web.api.states import ERROR_STATES
 
@@ -27,7 +27,7 @@ from .io_utils import get_cached_derivative_results, get_derivative_results
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
-    from flexcompute.core._migration.em.derivatives import DerivativeProgram
+    from flexcompute.em.derivatives import DerivativeProgram
 
     from tidy3d.components.base import Tidy3dBaseModel
 
@@ -196,7 +196,7 @@ def _raise_for_failed_batch_tasks(batch: Batch, *, operation: str) -> None:
 
 def _run_tidy3d(
     simulation: td.Simulation, task_name: str, **run_kwargs: Any
-) -> tuple[td.SimulationData, str]:
+) -> tuple[td.SimulationData, str | None]:
     """Run a simulation without any tracers using regular web.run()."""
 
     job_init_kwargs = parse_run_kwargs(include_workflow=True, **run_kwargs)
@@ -227,7 +227,8 @@ def _run_tidy3d(
         vgpu_allocation=vgpu_allocation,
         ignore_memory_limit=ignore_memory_limit,
     )
-    return data, job.task_id
+    # a local run creates no server task, and 'job.task_id' would upload one
+    return data, None if local_backend.is_local() else job.task_id
 
 
 def _run_async_tidy3d(

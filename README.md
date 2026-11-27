@@ -156,6 +156,9 @@ For raw MCP client config, run the same command:
 
 ## Issues / Feedback / Bug Reporting
 
+For development testing, see [tests/README.md](tests/README.md), including the
+weekly client performance suite and its runtime/peak-RAM measurement artifacts.
+
 Your feedback helps us immensely!
 
 If you find bugs, file an [Issue](https://github.com/flexcompute/tidy3d/issues).

@@ -12,12 +12,12 @@ Charge-Heat Coupled Sources
 .. _charge-self-heating:
 
 Exporting self-heating to a heat simulation
-^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-An *isothermal* charge simulation solves at a fixed lattice temperature, but it still
-computes the heat its own operation generates: Joule heating plus the heat released by
-recombination. Record that field with a :class:`SelfHeatingMonitor`, pick the bias point
-you care about, and feed it to a separate heat simulation as a :class:`HeatSource`::
+A charge simulation that does not solve the lattice temperature still computes the heat
+the device generates, the sum of Joule and recombination heating. Record it with a
+:class:`SelfHeatingMonitor`, select a bias point, and pass it to a separate heat simulation
+as a :class:`HeatSource`::
 
     charge_data = web.run(charge_sim, task_name="charge")
     q = charge_data["self_heat"].to_spatial_data_array(
@@ -29,23 +29,26 @@ you care about, and feed it to a separate heat simulation as a :class:`HeatSourc
         monitors=[temperature_monitor],
     )
 
-The handoff is explicit rather than automatic because a charge simulation solves at a
-list of bias points while a heat simulation solves once — only you can say which bias the
-temperature should correspond to. Consequently, a :class:`HeatFromElectricSource` is
-rejected in an *isothermal* charge simulation; it drives a heat solve from a
-``Conduction`` simulation only, where a single voltage is the only supported case anyway.
-On a non-isothermal charge simulation the source is ignored with a warning rather than
-rejected, since that analysis already couples heat self-consistently.
+A charge simulation solves a list of bias points and a heat simulation solves once, so the
+bias point has to be chosen explicitly. For the same reason a
+:class:`HeatFromElectricSource` is rejected in a charge simulation that does not solve the
+lattice temperature. That source drives a heat simulation only from a conduction
+simulation, which solves a single voltage.
 
-A ``Conduction`` simulation exports its Joule heating through the same monitor, if you
-want the field itself rather than the coupled temperature.
+``to_spatial_data_array`` resamples the field from the charge mesh onto a Cartesian grid,
+and the heat solver interpolates it again onto its own mesh. Choose a ``resolution`` that
+resolves the heating, which peaks at junctions and contacts. ``SelfHeatingData.total_power``
+returns the total heating power, to compare with the integral of the resampled field.
 
-Either way the field is resampled from the electrical solver's unstructured grid onto a
-Cartesian grid, and the heat solver then interpolates it onto the heat mesh. Detail lost
-in the first step cannot be recovered in the second, so choose a resolution fine enough
-to resolve the heating profile — its peaks sit in junctions and at contacts, not in the
-bulk.
+The handoff is one-way. The charge simulation does not see the temperature rise. To feed
+the temperature back, resample the temperature of the heat simulation with
+``to_spatial_data_array``, pass it to ``SteadyChargeDCAnalysis.temperature`` and run the
+charge simulation again. For a self-consistent solution in a single run, use
+:class:`SteadyChargeDCAnalysis` or :class:`SSACAnalysis` without ``temperature``. They
+solve the lattice temperature together with the charge transport and ignore a
+:class:`HeatFromElectricSource` with a warning.
 
-This is a **one-way** handoff: the charge solve does not see the resulting temperature
-rise. For a self-consistent solution use a non-isothermal analysis spec
-(:class:`SteadyChargeDCAnalysis`), which couples both physics inside the solver.
+A conduction simulation records its Joule heating with the same monitor.
+
+In a charge simulation, :class:`SelfHeatingMonitor` is not available on the legacy solver
+(``use_accelerated_solver=False``).

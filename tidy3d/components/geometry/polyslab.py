@@ -3,14 +3,16 @@
 from __future__ import annotations
 
 import math
-from copy import copy
 from functools import lru_cache
 from typing import TYPE_CHECKING, Any, ClassVar
 
 import autograd.numpy as np
 import shapely
 from autograd import make_vjp
-from flexcompute.geometry.polyslab import PolySlabCore
+from flexcompute.geometry import gds as core_gds
+from flexcompute.geometry import polygons
+from flexcompute.geometry.base import warnings_to
+from flexcompute.geometry.polyslab import SlabRuleError
 from flexcompute.geometry.validation.polyslab import (
     DILATION_HEALED,
     DILATION_SELF_INTERSECTING,
@@ -20,7 +22,6 @@ from flexcompute.geometry.validation.polyslab import (
 from numpy.polynomial.legendre import leggauss as _leggauss
 from pydantic import Field, model_validator
 
-from tidy3d._optional_imports import check_import, verify_packages_import
 from tidy3d.components.autograd import TracedArrayFloat1D, TracedArrayFloat2D, get_static
 from tidy3d.components.autograd.path_utils import traced_paths
 from tidy3d.components.autograd.types import PathType, TracedFloat
@@ -29,18 +30,24 @@ from tidy3d.components.base import cached_property
 from tidy3d.components.data.data_array import IndexedDataArray
 from tidy3d.components.transformation import ReflectionFromPlane, RotationAroundAxis
 from tidy3d.components.types import TYPE_TAG_STR
-from tidy3d.constants import LARGE_NUMBER, MICROMETER, fp_eps
-from tidy3d.exceptions import AdjointError, SetupError, Tidy3dImportError, ValidationError
+from tidy3d.constants import MICROMETER, fp_eps
+from tidy3d.exceptions import (
+    AdjointError,
+    SetupError,
+    Tidy3dError,
+    Tidy3dImportError,
+    Tidy3dKeyError,
+    ValidationError,
+)
 from tidy3d.log import log
 
-from . import base, triangulation
-from .base.core import _TRANSLATION_PATH
-from .vertex_utils import remove_adjacent_duplicate_vertices
+from . import base
+from .base.core import _TRANSLATION_PATH, at_core
 
 if TYPE_CHECKING:
-    from types import NotImplementedType
     from typing import Self
 
+    from flexcompute.geometry.schema import GeometrySchema
     from gdstk import Cell
     from numpy.typing import DTypeLike, NDArray
     from pydantic import PositiveFloat
@@ -53,18 +60,10 @@ if TYPE_CHECKING:
         ArrayFloat2D,
         ArrayLike,
         Axis,
-        Bound,
         Coordinate,
-        MatrixReal4x4,
         PlanePosition,
-        Shapely,
     )
     from tidy3d.em.translate.sample_sets import SamplingContext, SurfaceSampleSet
-
-_IS_CLOSE_RTOL = np.finfo(float).eps
-
-# Warn for too many divided polyslabs
-_COMPLEX_POLYSLAB_DIVISIONS_WARN = 100
 
 # canonical adjoint sample-set keys; sidewall patches for 'vertices' (raw vertex
 # winding) and 'sidewall_angle' (canonical CCW reference winding) are collected
@@ -78,18 +77,9 @@ _POLYSLAB_SLAB_FACE = "slab_face"  # keys are ('slab_face', 0) and ('slab_face',
 # nonzero sidewall angle, that shift also translates the tilted sidewalls along the axis
 _REFERENCE_PLANE_SHIFT = {"bottom": (1.0, 0.0), "middle": (0.5, 0.5), "top": (0.0, 1.0)}
 
-# Warn before triangulating large polyslabs due to inefficiency
-_MAX_POLYSLAB_VERTICES_FOR_TRIANGULATION = 500
-
 _MIN_POLYGON_AREA = fp_eps
 
 _DILATION_EDGE_EVENTS = frozenset({FULLY_ERODED, DILATION_SELF_INTERSECTING, DILATION_HEALED})
-
-# Angular resolution for arc discretization (approximately 1 degrees)
-_ARC_DISCRETIZATION_ANGULAR_STEP = np.pi / 180
-
-# Minimum number of intermediate points per arc segment for discretization
-_MIN_POINTS_PER_ARC = 5
 
 
 def leggauss(n: int, dtype: DTypeLike) -> tuple[NDArray, NDArray]:
@@ -103,426 +93,60 @@ def _leggauss_cached(n: int, dtype: np.dtype) -> tuple[NDArray, NDArray]:
     return g.astype(dtype, copy=False), w.astype(dtype, copy=False)
 
 
-class _PolyBulgeUtil:
-    """Pure-geometry utility methods for arc/bulge computations on polygons for internal use.
-    All methods in this class are static methods.
-    """
+def _arc_points_and_bulge_velocity(
+    arc_start: ArrayFloat1D,
+    arc_end: ArrayFloat1D,
+    bulge: float,
+    parameters: ArrayFloat1D,
+) -> tuple[ArrayFloat2D, ArrayFloat2D, ArrayFloat2D, ArrayFloat2D]:
+    """Return arc points, their full ``dpoint/dbulge``, tangents, and right normals."""
+    chord = np.asarray(arc_end) - np.asarray(arc_start)
+    chord_length = np.linalg.norm(chord)
+    tangent = chord / chord_length
+    right_normal = np.array([tangent[1], -tangent[0]])
+    parameters = np.asarray(parameters)
 
-    @staticmethod
-    def _arcs_from_bulges(
-        arc_starts: ArrayFloat2D,
-        arc_ends: ArrayFloat2D,
-        bulges: ArrayFloat1D,
-    ) -> dict:
-        """Compute arc geometry for multiple arcs at once (vectorized).
+    if np.isclose(bulge, 0):
+        points = np.asarray(arc_start) + parameters[:, None] * chord
+        normal_velocity = 2.0 * chord_length * parameters * (1.0 - parameters)
+        tangents = np.broadcast_to(tangent, points.shape)
+        normals = np.broadcast_to(right_normal, points.shape)
+        return points, normal_velocity[:, None] * normals, tangents, normals
 
-        Parameters
-        ----------
-        arc_starts : ArrayFloat2D
-            Shape (N, 2) start points of each arc.
-        arc_ends : ArrayFloat2D
-            Shape (N, 2) end points of each arc.
-        bulges : ArrayFloat1D
-            Shape (N,) bulge values. Must all be non-zero; an error is raised if any are ≈ 0.
-
-        Returns
-        -------
-        dict
-            Dictionary with arrays of shape (N,) or (N, 2):
-            'centers', 'radii', 'start_angles', 'end_angles',
-            'included_angles'.
-        """
-
-        arc_starts = np.asarray(arc_starts, dtype=float)
-        arc_ends = np.asarray(arc_ends, dtype=float)
-        bulges = np.array(bulges, dtype=float)
-
-        # Validate that no bulges are close to 0
-        if np.any(np.isclose(bulges, 0)):
-            raise ValueError(
-                "All bulges must be non-zero. Edges with bulge ≈ 0 should be filtered out "
-                "before calling this method, as they represent straight line segments."
-            )
-
-        chord_vecs = arc_ends - arc_starts  # (N, 2)
-        chord_lengths = np.linalg.norm(chord_vecs, axis=1)  # (N,)
-
-        abs_bulges = np.abs(bulges)
-        included_angles = 4.0 * np.arctan(bulges)  # (N,)
-
-        # Sagitta: s = (chord/2) * |bulge|
-        sagittas = (chord_lengths / 2.0) * abs_bulges  # (N,)
-
-        # Radius: r = ((chord/2)^2 + s^2) / (2*s)
-        half_chords = chord_lengths / 2.0
-        radii = (half_chords**2 + sagittas**2) / (2.0 * sagittas)  # (N,)
-
-        # Midpoints of each chord
-        chord_midpoints = (arc_starts + arc_ends) / 2.0  # (N, 2)
-
-        # Perpendicular unit vectors (rotate chord by 90 degrees CCW)
-        chord_perpendiculars = (
-            np.column_stack([-chord_vecs[:, 1], chord_vecs[:, 0]]) / chord_lengths[:, np.newaxis]
-        )  # (N, 2)
-
-        # Distance from midpoint to center
-        midpoint_to_center_dist = radii - sagittas  # (N,)
-
-        # Center: positive bulge -> center at mid + d*perp, negative -> mid - d*perp
-        bulge_signs = np.sign(bulges)  # (N,)
-        centers = (
-            chord_midpoints
-            + (bulge_signs * midpoint_to_center_dist)[:, np.newaxis] * chord_perpendiculars
-        )  # (N, 2)
-
-        # Start and end angles
-        start_angles = np.arctan2(
-            arc_starts[:, 1] - centers[:, 1], arc_starts[:, 0] - centers[:, 0]
-        )  # (N,)
-        end_angles = np.arctan2(
-            arc_ends[:, 1] - centers[:, 1], arc_ends[:, 0] - centers[:, 0]
-        )  # (N,)
-
-        return {
-            "centers": centers,
-            "radii": radii,
-            "start_angles": start_angles,
-            "end_angles": end_angles,
-            "included_angles": included_angles,
-        }
-
-    @staticmethod
-    def _compute_bulge_data(vertices: ArrayFloat2D, bulges: ArrayFloat1D) -> dict:
-        """Precompute arc geometry from vertices and bulges, e.g. encoding which edges are arcs.
-
-        Parameters
-        ----------
-        vertices : ArrayFloat2D
-            Shape (N, 2) polygon vertices.
-        bulges : ArrayFloat1D
-            Shape (N,) bulge values for each edge.
-
-        Returns
-        -------
-        dict
-            Always contains 'arc_mask' that encodes which edges are arcs. When arcs exist, also contains
-            'centers', 'radii', 'start_angles', 'end_angles', 'included_angles'.
-        """
-        bulges = np.array(bulges)
-        arc_mask = ~np.isclose(bulges, 0)
-
-        if not np.any(arc_mask):
-            return {"arc_mask": arc_mask}
-
-        edge_starts = np.asarray(vertices)
-        edge_ends = np.roll(edge_starts, -1, axis=0)
-        arc_data = _PolyBulgeUtil._arcs_from_bulges(
-            edge_starts[arc_mask], edge_ends[arc_mask], bulges[arc_mask]
+    half_chord = chord_length / 2.0
+    midpoint = (np.asarray(arc_start) + np.asarray(arc_end)) / 2.0
+    alpha = 2.0 * np.arctan(bulge) * (2.0 * parameters - 1.0)
+    sin_half = np.sin(alpha / 2.0)
+    cos_half = np.cos(alpha / 2.0)
+    sin_half_over_bulge = sin_half / bulge
+    bulge_factor = 1.0 + bulge**2
+    tangent_offset = half_chord * bulge_factor * sin_half_over_bulge * cos_half
+    normal_offset = half_chord * bulge * (1.0 - bulge_factor * sin_half_over_bulge**2)
+    points = midpoint + tangent_offset[:, None] * tangent + normal_offset[:, None] * right_normal
+    sin_alpha = np.sin(alpha)
+    cos_alpha = np.cos(alpha)
+    tangents = cos_alpha[:, None] * tangent - sin_alpha[:, None] * right_normal
+    normals = sin_alpha[:, None] * tangent + cos_alpha[:, None] * right_normal
+    # V_n = h/2 * ((1 + 1/b**2) cos(alpha) + 1 - 1/b**2).
+    # Half-angle identities remove cancellation of the 1/b**2 terms.
+    normal_velocity = half_chord * (cos_half**2 - sin_half_over_bulge**2)
+    q = 2.0 * parameters.astype(float) - 1.0
+    if abs(bulge) < 1e-3:
+        # The direct tangent formula subtracts O(1/b) terms to get O(b).
+        # This cubic expansion has O(h*b**5) absolute error (<1e-15*h here).
+        tangent_velocity = half_chord * (
+            2.0 / 3.0 * (q**3 - q) * bulge + 2.0 / 15.0 * (q - q**5) * bulge**3
         )
-        return {"arc_mask": arc_mask, **arc_data}
-
-    @staticmethod
-    def _polygon_arcs_bounds(
-        vertices: ArrayFloat2D,
-        bulge_data: dict,
-    ) -> tuple[ArrayFloat2D, ArrayFloat2D]:
-        """Compute analytical bounding boxes for arc segments in a polygon.
-
-        An arc's bounding box is determined by its endpoints plus any cardinal
-        extrema (rightmost, topmost, leftmost, bottommost points of the underlying
-        circle) that the arc actually passes through. The method:
-
-        1. Initializes bounds from the two endpoints of each arc.
-        2. Checks which of the 4 cardinal angles (0, pi/2, pi, 3pi/2) fall within
-           each arc's angular sweep, accounting for sweep direction (CCW vs CW)
-           and wraparound at 0/2pi.
-        3. For each cardinal angle the arc passes through, expands the bounding box
-           to include the corresponding extremal point (center +/- radius).
-
-        Parameters
-        ----------
-        vertices : ArrayFloat2D
-            Shape (N, 2) polygon vertices.
-        bulge_data : dict
-            Precomputed arc data from ``_compute_bulge_data``.
-
-        Returns
-        -------
-        tuple[ArrayFloat2D, ArrayFloat2D]
-            (min_coords, max_coords) each of shape (N, 2) where N is the number of arc segments.
-
-        Raises
-        ------
-        KeyError
-            If ``bulge_data`` contains no arcs (all bulges are zero).
-        """
-        arc_mask = bulge_data["arc_mask"]
-        edge_starts = np.asarray(vertices)
-        edge_ends = np.roll(edge_starts, -1, axis=0)
-        arc_starts = edge_starts[arc_mask]
-        arc_ends = edge_ends[arc_mask]
-
-        # Initialize bounds from endpoints
-        min_coords = np.minimum(arc_starts, arc_ends)  # (N, 2)
-        max_coords = np.maximum(arc_starts, arc_ends)  # (N, 2)
-
-        # The 4 cardinal angles correspond to the extremal points of the circle:
-        #     pi/2 (top: max y)
-        #       |
-        #  pi (left: min x) ---+--- 0 (right: max x)
-        #       |
-        #   3pi/2 (bottom: min y)
-        cardinal_angles = np.array([0.0, np.pi / 2, np.pi, 3 * np.pi / 2])  # (4,)
-
-        # Normalize from arctan2's [-pi, pi] to [0, 2*pi) so the wraparound
-        # logic below can use a single consistent range.
-        start_angles_norm = bulge_data["start_angles"] % (2 * np.pi)  # (N,)
-        end_angles_norm = bulge_data["end_angles"] % (2 * np.pi)  # (N,)
-
-        # For each arc, check which cardinal angles lie within its angular sweep.
-        # Broadcast: (N, 1) vs (1, 4) -> (N, 4) boolean matrix
-        start_angles_norm_col = start_angles_norm[:, np.newaxis]  # (N, 1)
-        end_angles_norm_col = end_angles_norm[:, np.newaxis]  # (N, 1)
-        cardinal_row = cardinal_angles[np.newaxis, :]  # (1, 4)
-        sweeps_ccw_col = (bulge_data["included_angles"] > 0)[:, np.newaxis]  # (N, 1)
-
-        # CCW: angles increase from start to end.
-        #   No wrap (end > start): cardinal in [start, end]
-        #   Wrap    (end <= start): cardinal in [start, 2*pi) or [0, end]
-        ccw_simple = (cardinal_row >= start_angles_norm_col) & (cardinal_row <= end_angles_norm_col)
-        ccw_wrapped = (end_angles_norm_col <= start_angles_norm_col) & (
-            (cardinal_row >= start_angles_norm_col) | (cardinal_row <= end_angles_norm_col)
+    else:
+        half_angle = np.arctan(float(bulge)) * q
+        tangent_velocity = (
+            half_chord
+            / bulge
+            * (q - (1.0 + float(bulge) ** 2) * np.sin(half_angle) / bulge * np.cos(half_angle))
         )
-        ccw_hits_cardinal = ccw_simple | ccw_wrapped
-
-        # CW: angles decrease from start to end.
-        #   No wrap (end < start): cardinal in [end, start]
-        #   Wrap    (end >= start): cardinal in [0, start] or [end, 2*pi)
-        cw_simple = (cardinal_row <= start_angles_norm_col) & (cardinal_row >= end_angles_norm_col)
-        cw_wrapped = (end_angles_norm_col >= start_angles_norm_col) & (
-            (cardinal_row <= start_angles_norm_col) | (cardinal_row >= end_angles_norm_col)
-        )
-        cw_hits_cardinal = cw_simple | cw_wrapped
-
-        arc_hits_cardinal = np.where(sweeps_ccw_col, ccw_hits_cardinal, cw_hits_cardinal)  # (N, 4)
-
-        # Expand bounds for each cardinal the arc passes through.
-        # Cardinal directions: 0=right(0°), 1=top(90°), 2=left(180°), 3=bottom(270°)
-        for n, _ in enumerate(cardinal_angles):
-            coord_idx = n % 2  # Alternates x(0), y(1), x(0), y(1)
-            sign = (-1) ** (n // 2)  # Pattern: +1, +1, -1, -1
-            bounds = max_coords if n < 2 else min_coords  # max for 0,1; min for 2,3
-            op_func = np.maximum if n < 2 else np.minimum
-
-            hit = arc_hits_cardinal[:, n]
-            extremal_values = bulge_data["centers"][:, coord_idx] + sign * bulge_data["radii"]
-            bounds[:, coord_idx] = np.where(
-                hit, op_func(bounds[:, coord_idx], extremal_values), bounds[:, coord_idx]
-            )
-
-        return min_coords, max_coords
-
-    @staticmethod
-    def _polygon_discretize(
-        vertices: ArrayFloat2D, bulge_data: dict, num_points_per_arc: int | None = None
-    ) -> ArrayFloat2D:
-        """Discretize a polygon with arc segments into a pure polyline.
-
-        This method converts arc edges (defined by bulge factors) into straight line segments,
-        producing a polyline approximation. It is used for:
-
-        - Validation: checking for self-intersection
-        - Geometric queries: inside point testing, plane intersections
-        - Visualization: rendering polygons with arcs as polylines
-
-        Parameters
-        ----------
-        vertices : ArrayFloat2D
-            Shape (N, 2) defining polygon vertices.
-        bulge_data : dict
-            Precomputed arc data from ``_compute_bulge_data``.
-        num_points_per_arc : int, optional
-            Number of intermediate points per arc segment. If None, the number of points
-            is automatically determined based on the arc's included angle, using approximately
-            one point per degree and a minimum of 5 points per arc.
-
-        Returns
-        -------
-        ArrayFloat2D
-            Discretized vertices with arcs converted to polylines.
-        """
-        vertices = np.asarray(vertices)
-        arc_mask = bulge_data["arc_mask"]
-        num_vertices = len(vertices)
-
-        if not np.any(arc_mask):
-            return vertices.copy()
-
-        arc_indices = np.where(arc_mask)[0]
-
-        # Compute number of points per arc (vectorized)
-        if num_points_per_arc is not None:
-            points_per_arc = np.full(len(arc_indices), num_points_per_arc, dtype=int)
-        else:
-            abs_angles = np.abs(bulge_data["included_angles"])
-            points_per_arc = np.maximum(
-                _MIN_POINTS_PER_ARC, np.ceil(abs_angles / _ARC_DISCRETIZATION_ANGULAR_STEP)
-            ).astype(int)
-
-        # Build a lookup: edge index -> position in arc arrays
-        edge_to_arc_idx = dict(zip(arc_indices, range(len(arc_indices))))
-
-        # Collect per-vertex and per-arc coordinate blocks, then concatenate once: appending
-        # individual points instead makes assembly dominate the cost on arc-heavy models.
-        all_points = []
-        for vertex_idx in range(num_vertices):
-            all_points.append(vertices[vertex_idx : vertex_idx + 1])
-
-            if vertex_idx in edge_to_arc_idx:
-                arc_pos = edge_to_arc_idx[vertex_idx]
-                center = bulge_data["centers"][arc_pos]
-                radius = bulge_data["radii"][arc_pos]
-                start_angle = bulge_data["start_angles"][arc_pos]
-                end_angle = bulge_data["end_angles"][arc_pos]
-
-                # Generate angles
-                if bulge_data["included_angles"][arc_pos] > 0:
-                    if end_angle < start_angle:
-                        end_angle += 2 * np.pi
-                else:
-                    if end_angle > start_angle:
-                        end_angle -= 2 * np.pi
-                angles = np.linspace(start_angle, end_angle, points_per_arc[arc_pos] + 2)
-                # Skip first (edge_start) and last (edge_end) — last will be added as next vertex
-                angles = angles[1:-1]
-
-                if len(angles) > 0:
-                    arc_points = np.column_stack(
-                        [center[0] + radius * np.cos(angles), center[1] + radius * np.sin(angles)]
-                    )
-                    all_points.append(arc_points)
-
-        return np.concatenate(all_points, axis=0)
-
-    @staticmethod
-    def _arc_segment_area(bulge_data: dict) -> float:
-        """Compute the signed total area of circular segments from arc edges.
-
-        Each arc edge contributes a circular segment (the region between the
-        arc and its chord). This correction is meant to be added to the
-        shoelace (chord-based) polygon area.
-
-        Parameters
-        ----------
-        bulge_data : dict
-            Precomputed arc data from ``_compute_bulge_data``.
-
-        Returns
-        -------
-        float
-            Signed sum of circular segment areas.
-
-        Raises
-        ------
-        KeyError
-            If ``bulge_data`` contains no arcs (all bulges are zero).
-        """
-        radii = bulge_data["radii"]
-        theta = np.abs(bulge_data["included_angles"])
-
-        # Circular segment area: A = r² * (θ - sin(θ)) / 2
-        segment_areas = (radii**2) * (theta - np.sin(theta)) / 2.0
-
-        # Sign: positive included_angle → outward bulge → adds area (for CCW polygon)
-        bulge_signs = np.sign(bulge_data["included_angles"])
-        return np.sum(bulge_signs * segment_areas)
-
-    @staticmethod
-    def _polygon_perimeter(vertices: ArrayFloat2D, bulge_data: dict) -> float:
-        """Compute the polygon perimeter using arc lengths for curved segments.
-
-        Parameters
-        ----------
-        vertices : ArrayFloat2D
-            Shape (N, 2) defining the polygon vertices in the xy-plane.
-        bulge_data : dict
-            Precomputed arc data from ``_compute_bulge_data``.
-
-        Returns
-        -------
-        float
-            Total perimeter including arc lengths.
-        """
-        next_vertices = np.roll(vertices, shift=-1, axis=0)
-        edge_lengths = np.linalg.norm(next_vertices - vertices, axis=1)  # (N,)
-
-        arc_mask = bulge_data["arc_mask"]
-        if not np.any(arc_mask):
-            return float(np.sum(edge_lengths))
-
-        # For arc edges: replace chord lengths with arc lengths
-        radii = bulge_data["radii"]
-        edge_lengths[arc_mask] = radii * np.abs(bulge_data["included_angles"])
-
-        return float(np.sum(edge_lengths))
-
-    @staticmethod
-    def _arc_points_and_bulge_velocity(
-        arc_start: ArrayFloat1D,
-        arc_end: ArrayFloat1D,
-        bulge: float,
-        parameters: ArrayFloat1D,
-    ) -> tuple[ArrayFloat2D, ArrayFloat2D, ArrayFloat2D, ArrayFloat2D]:
-        """Return arc points, their full ``dpoint/dbulge``, tangents, and right normals."""
-        chord = np.asarray(arc_end) - np.asarray(arc_start)
-        chord_length = np.linalg.norm(chord)
-        tangent = chord / chord_length
-        right_normal = np.array([tangent[1], -tangent[0]])
-        parameters = np.asarray(parameters)
-
-        if np.isclose(bulge, 0):
-            points = np.asarray(arc_start) + parameters[:, None] * chord
-            normal_velocity = 2.0 * chord_length * parameters * (1.0 - parameters)
-            tangents = np.broadcast_to(tangent, points.shape)
-            normals = np.broadcast_to(right_normal, points.shape)
-            return points, normal_velocity[:, None] * normals, tangents, normals
-
-        half_chord = chord_length / 2.0
-        midpoint = (np.asarray(arc_start) + np.asarray(arc_end)) / 2.0
-        alpha = 2.0 * np.arctan(bulge) * (2.0 * parameters - 1.0)
-        sin_half = np.sin(alpha / 2.0)
-        cos_half = np.cos(alpha / 2.0)
-        sin_half_over_bulge = sin_half / bulge
-        bulge_factor = 1.0 + bulge**2
-        tangent_offset = half_chord * bulge_factor * sin_half_over_bulge * cos_half
-        normal_offset = half_chord * bulge * (1.0 - bulge_factor * sin_half_over_bulge**2)
-        points = (
-            midpoint + tangent_offset[:, None] * tangent + normal_offset[:, None] * right_normal
-        )
-        sin_alpha = np.sin(alpha)
-        cos_alpha = np.cos(alpha)
-        tangents = cos_alpha[:, None] * tangent - sin_alpha[:, None] * right_normal
-        normals = sin_alpha[:, None] * tangent + cos_alpha[:, None] * right_normal
-        # V_n = h/2 * ((1 + 1/b**2) cos(alpha) + 1 - 1/b**2).
-        # Half-angle identities remove cancellation of the 1/b**2 terms.
-        normal_velocity = half_chord * (cos_half**2 - sin_half_over_bulge**2)
-        q = 2.0 * parameters.astype(float) - 1.0
-        if abs(bulge) < 1e-3:
-            # The direct tangent formula subtracts O(1/b) terms to get O(b).
-            # This cubic expansion has O(h*b**5) absolute error (<1e-15*h here).
-            tangent_velocity = half_chord * (
-                2.0 / 3.0 * (q**3 - q) * bulge + 2.0 / 15.0 * (q - q**5) * bulge**3
-            )
-        else:
-            half_angle = np.arctan(float(bulge)) * q
-            tangent_velocity = (
-                half_chord
-                / bulge
-                * (q - (1.0 + float(bulge) ** 2) * np.sin(half_angle) / bulge * np.cos(half_angle))
-            )
-        tangent_velocity = tangent_velocity.astype(points.dtype, copy=False)
-        velocity = normal_velocity[:, None] * normals + tangent_velocity[:, None] * tangents
-        return points, velocity, tangents, normals
+    tangent_velocity = tangent_velocity.astype(points.dtype, copy=False)
+    velocity = normal_velocity[:, None] * normals + tangent_velocity[:, None] * tangents
+    return points, velocity, tangents, normals
 
 
 class PolySlab(base.Planar):
@@ -632,6 +256,9 @@ class PolySlab(base.Planar):
     ) -> list[PolySlab]:
         """Import :class:`PolySlab` from a ``gdstk.Cell``.
 
+        Merging must leave polygonal area without holes; otherwise :class:`.SetupError`
+        is raised. For layouts with holes, see :meth:`.Geometry.from_gds`.
+
         Parameters
         ----------
         gds_cell : gdstk.Cell
@@ -668,47 +295,45 @@ class PolySlab(base.Planar):
             List of :class:`PolySlab` objects sharing ``axis`` and  slab bound properties.
         """
 
-        all_vertices = PolySlab._load_gds_vertices(gds_cell, gds_layer, gds_dtype, gds_scale)
+        from tidy3d.em.translate.geometry import polyslab_record_fields
 
-        return [
-            cls(
-                vertices=verts,
-                axis=axis,
-                slab_bounds=slab_bounds,
-                dilation=dilation,
-                sidewall_angle=sidewall_angle,
-                reference_plane=reference_plane,
-            )
-            for verts in all_vertices
-        ]
+        records = PolySlab._records_from_gds(
+            gds_cell,
+            axis,
+            slab_bounds,
+            gds_layer,
+            gds_dtype,
+            gds_scale,
+            dilation,
+            sidewall_angle,
+            reference_plane,
+            divide=False,
+        )
+        return [cls(**polyslab_record_fields(record)) for record in records]
 
     @staticmethod
-    def _load_gds_vertices(
+    def _records_from_gds(
         gds_cell: Cell,
+        axis: Axis,
+        slab_bounds: tuple[float, float],
         gds_layer: int,
-        gds_dtype: int | None = None,
-        gds_scale: PositiveFloat = 1.0,
-    ) -> list[ArrayFloat2D]:
-        """Import :class:`PolySlab` from a ``gdstk.Cell``.
+        gds_dtype: int | None,
+        gds_scale: PositiveFloat,
+        dilation: float,
+        sidewall_angle: float,
+        reference_plane: PlanePosition,
+        *,
+        divide: bool,
+    ) -> list[GeometrySchema]:
+        """Core PolySlab records of the merged polygon exteriors of a ``gdstk.Cell``; with
+        ``divide``, each divides into simple slabs as a ComplexPolySlab does.
 
-        Parameters
-        ----------
-        gds_cell : gdstk.Cell
-            ``gdstk.Cell`` containing 2D geometric data.
-        gds_layer : int
-            Layer index in the ``gds_cell``.
-        gds_dtype : int = None
-            Data-type index in the ``gds_cell``.
-            If ``None``, imports all data for this layer into the returned list.
-        gds_scale : float = 1.0
-            Length scale used in GDS file in units of MICROMETER.
-            For example, if gds file uses nanometers, set ``gds_scale=1e-3``.
-            Must be positive.
-
-        Returns
-        -------
-        list[ArrayFloat2D]
-            List of :class:`.ArrayFloat2D`
+        Raises
+        ------
+        SetupError
+            If merging leaves no polygonal area or creates holes.
+        pydantic.ValidationError
+            At the field of a dividing slab that breaks a rule, as building the slab does.
         """
         import gdstk
 
@@ -725,49 +350,53 @@ class PolySlab(base.Planar):
                 "does not seem to be associated with 'gdstk' package "
                 "and therefore can't be loaded by Tidy3D."
             )
+        failure: type[Tidy3dError] = SetupError
+        rule_error: SlabRuleError | None = None
+        with log as consolidated_logger, warnings_to(consolidated_logger.warning):
+            try:
+                return core_gds.polyslabs_from_gds(
+                    gds_cell,
+                    axis,
+                    slab_bounds,
+                    gds_layer,
+                    gds_dtype,
+                    gds_scale,
+                    dilation,
+                    sidewall_angle,
+                    reference_plane,
+                    divide=divide,
+                )
+            except core_gds.MissingLayerError as error:
+                failure, message = Tidy3dKeyError, str(error)
+            except SlabRuleError as error:
+                rule_error, message = error, str(error)
+            except core_gds.GdsImportError as error:
+                message = str(error)
+        # built after the block: a Tidy3D error logs itself when built, and inside the block the
+        # log emits only its first message, so an earlier warning would hide this one
+        if rule_error is not None:
+            from tidy3d.em.translate.geometry import from_core
 
-        all_vertices = base.Geometry.load_gds_vertices_gdstk(
-            gds_cell=gds_cell,
-            gds_layer=gds_layer,
-            gds_dtype=gds_dtype,
-            gds_scale=gds_scale,
-        )
-
-        # convert vertices into polyslabs
-        polygons = [PolySlab.make_shapely_polygon(vertices).buffer(0) for vertices in all_vertices]
-        polys_union = shapely.unary_union(polygons, grid_size=base.POLY_GRID_SIZE)
-
-        if polys_union.geom_type == "Polygon":
-            all_vertices = [np.array(polys_union.exterior.coords[:-1])]
-        elif polys_union.geom_type == "MultiPolygon":
-            all_vertices = [np.array(polygon.exterior.coords[:-1]) for polygon in polys_union.geoms]
-        return all_vertices
+            # Tidy3D's own slab raises at the field that breaks the rule, as an upright slab does
+            from_core(rule_error.record)
+        raise failure(message)
 
     @property
     def center_axis(self) -> float:
         """Gets the position of the center of the geometry in the out of plane dimension."""
-        zmin, zmax = self.slab_bounds
-        if np.isneginf(zmin) and np.isposinf(zmax):
-            return 0.0
-        zmin = max(zmin, -LARGE_NUMBER)
-        zmax = min(zmax, LARGE_NUMBER)
-        return (zmax + zmin) / 2.0
+        return self._core.center_axis
 
     @property
     def length_axis(self) -> float:
         """Gets the length of the geometry along the out of plane dimension."""
-        zmin, zmax = self.slab_bounds
-        return zmax - zmin
+        return self._core.length_axis
 
     @property
     def finite_length_axis(self) -> float:
         """Gets the length of the PolySlab along the out of plane dimension.
         First clips the slab bounds to LARGE_NUMBER and then returns difference.
         """
-        zmin, zmax = self.slab_bounds
-        zmin = max(zmin, -LARGE_NUMBER)
-        zmax = min(zmax, LARGE_NUMBER)
-        return zmax - zmin
+        return self._core.finite_length_axis
 
     @cached_property
     def reference_polygon(self) -> NDArray:
@@ -778,11 +407,7 @@ class PolySlab(base.Planar):
         ArrayLike[float, float]
             The vertices of the polygon at the reference plane.
         """
-        vertices = self._canonical_vertices_and_bulges[0]
-        if math.isclose(self.dilation, 0):
-            return vertices
-        offset_vertices = self._shift_vertices(vertices, self.dilation)[0]
-        return self._heal_polygon(offset_vertices)
+        return self._core.reference_polygon
 
     @cached_property
     def middle_polygon(self) -> NDArray:
@@ -793,14 +418,7 @@ class PolySlab(base.Planar):
         ArrayLike[float, float]
             The vertices of the polygon at the middle.
         """
-
-        dist = self._extrusion_length_to_offset_distance(self.finite_length_axis / 2)
-        if self.reference_plane == "bottom":
-            return self._shift_vertices(self.reference_polygon, dist)[0]
-        if self.reference_plane == "top":
-            return self._shift_vertices(self.reference_polygon, -dist)[0]
-        # middle case
-        return self.reference_polygon
+        return self._core.middle_polygon
 
     @cached_property
     def base_polygon(self) -> NDArray:
@@ -811,10 +429,7 @@ class PolySlab(base.Planar):
         ArrayLike[float, float]
             The vertices of the polygon at the base.
         """
-        if self.reference_plane == "bottom":
-            return self.reference_polygon
-        dist = self._extrusion_length_to_offset_distance(-self.finite_length_axis / 2)
-        return self._shift_vertices(self.middle_polygon, dist)[0]
+        return self._core.base_polygon
 
     @cached_property
     def top_polygon(self) -> NDArray:
@@ -825,10 +440,7 @@ class PolySlab(base.Planar):
         ArrayLike[float, float]
             The vertices of the polygon at the top.
         """
-        if self.reference_plane == "top":
-            return self.reference_polygon
-        dist = self._extrusion_length_to_offset_distance(self.finite_length_axis / 2)
-        return self._shift_vertices(self.middle_polygon, dist)[0]
+        return self._core.top_polygon
 
     @cached_property
     def _normal_2dmaterial(self) -> Axis:
@@ -847,61 +459,10 @@ class PolySlab(base.Planar):
             )
         return self.updated_copy(slab_bounds=tuple(bounds))
 
-    @staticmethod
-    def _canonicalize_vertices_and_bulges(
-        vertices: ArrayFloat2D, bulges: ArrayFloat1D
-    ) -> tuple[ArrayFloat2D, ArrayFloat1D]:
-        """Canonicalize vertices and bulges together: remove zero-length edges,
-        enforce CCW winding, and synchronize bulge array.
-
-        Parameters
-        ----------
-        vertices : ArrayFloat2D
-            Shape (N, 2) polygon vertices.
-        bulges : ArrayFloat1D
-            Shape (N,) bulge values for each edge.
-
-        Returns
-        -------
-        tuple[ArrayFloat2D, ArrayFloat1D]
-            (canonical_vertices, canonical_bulges) both in CCW order
-            with zero-length edges removed.
-        """
-        vertices = np.array(vertices)
-        bulges = np.array(bulges)
-
-        # Detect and remove zero-length edges
-        next_vertices = np.roll(vertices, shift=-1, axis=0)
-        edge_lengths = np.linalg.norm(vertices - next_vertices, axis=1)
-        is_zero_length = np.isclose(edge_lengths, 0, rtol=_IS_CLOSE_RTOL)
-
-        if np.any(is_zero_length):
-            # Drop zero-length edges (both vertex and bulge)
-            # Note: validation for non-zero bulges on zero-length edges
-            # is handled by _validate_no_bulge_on_zero_length_edges validator
-            has_nonzero_length = ~is_zero_length
-            vertices = vertices[has_nonzero_length]
-            bulges = bulges[has_nonzero_length]
-
-        # Check winding and reverse if CW; arc segments contribute to the signed
-        # area so winding stays well-defined even for collinear chord vertices
-        if PolySlab._signed_area_with_bulges(vertices, bulges) < 0:
-            vertices = vertices[::-1]
-            bulges = -np.roll(bulges[::-1], -1)
-
-        return vertices, bulges
-
     @cached_property
     def _canonical_vertices_and_bulges(self) -> tuple[ArrayFloat2D, ArrayFloat1D]:
         """Canonical (CCW, deduplicated) vertices and bulges as a synchronized pair."""
-        if self.bulges is None:
-            proper = self._proper_vertices(self.vertices)
-            return proper, np.zeros(proper.shape[0])
-        # Canonical geometry is used by validation and serialization; keep it static so
-        # those paths do not send traced arc geometry into shapely or array-shape operations.
-        bulges = get_static(self.bulges)
-        vertices = self.vertices if np.allclose(bulges, 0) else get_static(self.vertices)
-        return self._canonicalize_vertices_and_bulges(vertices, bulges)
+        return self._core.canonical_vertices_and_bulges
 
     @property
     def _bulges(self) -> ArrayFloat1D:
@@ -911,22 +472,12 @@ class PolySlab(base.Planar):
     @cached_property
     def _has_vertical_sidewall(self) -> bool:
         """Whether the sidewall angle is exactly zero, judged on its static value."""
-        return get_static(self.sidewall_angle) == 0
+        return self._core.is_vertical
 
     @cached_property
     def _has_arc_segments(self) -> bool:
         """Whether this PolySlab has any non-zero bulge (arc) segments."""
-        return not np.allclose(self._bulges, 0)
-
-    @cached_property
-    def _bulge_data(self) -> dict:
-        """Precomputed arc geometry data from bulges and reference polygon.
-
-        Note: currently assumes all polygon cross-sections are identical
-        (sidewall_angle must be 0 when bulges are present). This will need
-        per-polygon bulge_data when nonzero sidewall angle is supported with bulges.
-        """
-        return _PolyBulgeUtil._compute_bulge_data(self.reference_polygon, self._bulges)
+        return self._core.has_arc_segments
 
     @cached_property
     def _discretized_reference_polygon(self) -> ArrayFloat2D:
@@ -935,934 +486,12 @@ class PolySlab(base.Planar):
         For polygons without arc segments, returns the regular reference_polygon.
         For polygons with arcs, returns a higher-resolution polyline approximation.
         """
-        if not self._has_arc_segments:
-            return self.reference_polygon
-        return _PolyBulgeUtil._polygon_discretize(self.reference_polygon, self._bulge_data)
-
-    @cached_property
-    def _middle_polygon_shift_basis(self) -> tuple[NDArray, NDArray, NDArray, NDArray]:
-        """Offset-independent factors for shifting the middle polygon to any height."""
-        return PolySlabCore.shift_vertices_basis(get_static(self.middle_polygon))
-
-    def _inside_face_polygon(self, dist: float) -> shapely.Polygon:
-        """Prepared cross-section of a slanted sidewall ``dist`` out from the middle polygon.
-
-        It is grown by ``fp_eps``, so a point on its boundary counts as inside despite rounding.
-        The edges move out by that much and meet again, which is cheap but mitres the corners: an
-        acute one reaches ``fp_eps / sin(half angle)``. Outward needs the counter-clockwise
-        middle polygon.
-        """
-        basis = self._middle_polygon_shift_basis
-        face_polygon = self.make_shapely_polygon(
-            PolySlabCore.shift_with_basis(basis, dist + fp_eps)[0]
-        )
-        if not face_polygon.is_valid:
-            # a notch narrower than ``2 * fp_eps`` closed up and inverted its walls: grow the
-            # polygon without the extra shift by a round buffer instead
-            face_polygon = self.make_shapely_polygon(
-                PolySlabCore.shift_with_basis(basis, dist)[0]
-            ).buffer(fp_eps)
-        shapely.prepare(face_polygon)
-        return face_polygon
+        return self._core.discretized_reference_polygon
 
     @cached_property
     def is_ccw(self) -> bool:
         """Is this ``PolySlab`` CCW-oriented?"""
-        return PolySlab._area(self.vertices) > 0
-
-    def inside(self, x: NDArray[float], y: NDArray[float], z: NDArray[float]) -> NDArray[bool]:
-        """For input arrays ``x``, ``y``, ``z`` of arbitrary but identical shape, return an array
-        with the same shape which is ``True`` for every point in zip(x, y, z) that is inside the
-        volume of the :class:`~tidy3d.Geometry`, and ``False`` otherwise.
-
-        Parameters
-        ----------
-        x : np.ndarray[float]
-            Array of point positions in x direction.
-        y : np.ndarray[float]
-            Array of point positions in y direction.
-        z : np.ndarray[float]
-            Array of point positions in z direction.
-
-        Returns
-        -------
-        np.ndarray[bool]
-            ``True`` for every point that is inside the geometry.
-        """
-        # Normalize once so scalar, list, and ndarray inputs share the same vectorized path.
-        x, y, z = tuple(map(np.array, (x, y, z)))
-        self._ensure_equal_shape(x, y, z)
-
-        z, (x, y) = self.pop_axis((x, y, z), axis=self.axis)
-
-        z0 = self.center_axis
-        dist_z = np.abs(z - z0)
-        inside_height = dist_z <= (self.finite_length_axis / 2)
-
-        # avoid going into face checking if no points are inside slab bounds
-        if not np.any(inside_height):
-            return inside_height
-
-        # check what points are inside polygon cross section (face)
-        z_local = z - z0  # distance to the middle
-        dist = -z_local * self._tanq
-
-        if x.ndim > 0:
-            inside_polygon = np.zeros_like(inside_height)
-            xs_slab = x[inside_height]
-            ys_slab = y[inside_height]
-
-            # vertical sidewall
-            if self._has_vertical_sidewall:
-                # Use discretized polygon for arc segments
-                poly_vertices = self._discretized_reference_polygon
-                face_polygon = self.make_shapely_polygon(poly_vertices).buffer(fp_eps)
-                shapely.prepare(face_polygon)
-                inside_polygon_slab = shapely.contains_xy(face_polygon, x=xs_slab, y=ys_slab)
-                inside_polygon[inside_height] = inside_polygon_slab
-            # slanted sidewall, offsetting vertices at each z
-            else:
-                # Helpers below keep the true meshgrid and generic array cases separate.
-                def _move_axis(arr: NDArray) -> NDArray:
-                    return np.moveaxis(arr, source=self.axis, destination=-1)
-
-                def _is_meshgrid_like() -> bool:
-                    # Only true meshgrids can reuse one shifted polygon per z slice; transformed
-                    # geometries arrive here as flattened local points with per-point offsets.
-                    if any(arr.ndim != 3 for arr in (x, y, z)):
-                        return False
-                    x_axis, y_axis, z_axis, inside_height_axis = (
-                        get_static(_move_axis(arr)) for arr in (x, y, z, inside_height)
-                    )
-                    return all(
-                        np.array_equal(arr, np.broadcast_to(template, arr.shape))
-                        for arr, template in (
-                            (x_axis, x_axis[:, :, :1]),
-                            (y_axis, y_axis[:, :, :1]),
-                            (z_axis, z_axis[:1, :1, :]),
-                            (inside_height_axis, inside_height_axis[:1, :1, :]),
-                        )
-                    )
-
-                if _is_meshgrid_like():
-                    inside_polygon_axis = _move_axis(inside_polygon)
-                    x_axis, y_axis, dist_axis, inside_height_axis = (
-                        _move_axis(arr) for arr in (x, y, dist, inside_height)
-                    )
-                    xs = get_static(x_axis[:, :, 0].flatten())
-                    ys = get_static(y_axis[:, :, 0].flatten())
-
-                    for z_i in range(z.shape[self.axis]):
-                        if not inside_height_axis[0, 0, z_i]:
-                            continue
-                        face_polygon = self._inside_face_polygon(dist_axis[0, 0, z_i])
-                        inside_polygon_slab = shapely.contains_xy(face_polygon, x=xs, y=ys)
-                        inside_polygon_axis[:, :, z_i] = inside_polygon_slab.reshape(
-                            x_axis.shape[:2]
-                        )
-                    inside_polygon = np.moveaxis(
-                        inside_polygon_axis, source=-1, destination=self.axis
-                    )
-                else:
-                    dist_slab = np.asarray(get_static(dist[inside_height]), dtype=float)
-                    xs_slab = np.asarray(get_static(xs_slab), dtype=float)
-                    ys_slab = np.asarray(get_static(ys_slab), dtype=float)
-                    inside_polygon_slab = np.zeros(dist_slab.shape, dtype=bool)
-
-                    # Group equal local offsets so repeated z positions reuse the same polygon.
-                    dist_vals, inverse_inds = np.unique(dist_slab, return_inverse=True)
-                    sort_inds = np.argsort(inverse_inds)
-                    group_starts = np.concatenate(
-                        (
-                            np.array([0]),
-                            np.flatnonzero(np.diff(inverse_inds[sort_inds])) + 1,
-                            np.array([sort_inds.size]),
-                        )
-                    )
-
-                    for dist_z, start, end in zip(dist_vals, group_starts[:-1], group_starts[1:]):
-                        dist_inds = sort_inds[start:end]
-                        face_polygon = self._inside_face_polygon(dist_z)
-                        inside_polygon_slab[dist_inds] = shapely.contains_xy(
-                            face_polygon, x=xs_slab[dist_inds], y=ys_slab[dist_inds]
-                        )
-                    inside_polygon[inside_height] = inside_polygon_slab
-        else:
-            if self._has_vertical_sidewall:
-                poly_vertices = self._discretized_reference_polygon
-                face_polygon = self.make_shapely_polygon(poly_vertices).buffer(fp_eps)
-            else:
-                face_polygon = self._inside_face_polygon(dist)
-            point = shapely.Point(x, y)
-            inside_polygon = face_polygon.covers(point)
-        return inside_height * inside_polygon
-
-    def _inside_transformed_meshgrid(
-        self,
-        transformed: base.Transformed,
-        x: NDArray[float],
-        y: NDArray[float],
-        z: NDArray[float],
-    ) -> NDArray[bool] | NotImplementedType:
-        """Check a transformed PolySlab on a meshgrid, if the specialized path applies."""
-        if self._has_vertical_sidewall:
-            return NotImplemented
-
-        # A general transform destroys the local meshgrid structure that ``PolySlab.inside`` can
-        # batch over, so slanted PolySlabs are instead batched by global z planes here.
-        arrays = tuple(map(np.array, (x, y, z)))
-        if any(arr.ndim != 1 for arr in arrays):
-            raise ValueError("Each of the supplied coordinates (x, y, z) must be 1D.")
-        is_inside = np.zeros(tuple(arr.size for arr in arrays), dtype=bool)
-        inds_inside = transformed._inds_inside_bounds(*arrays)
-        coords_inside = tuple(arr[ind] for ind, arr in zip(inds_inside, arrays))
-        if any(arr.size == 0 for arr in coords_inside):
-            return is_inside
-
-        transform = np.asarray(transformed.transform)
-        normal = tuple(np.dot((0.0, 0.0, 1.0, 0.0), transform)[:3])
-        normal_array = np.asarray(normal)
-        uses_tilted_mesh = np.sum(np.isclose(normal, 0.0)) != 2
-        if uses_tilted_mesh and not check_import("trimesh"):
-            # Preserve the old dependency surface by requesting the pointwise fallback.
-            return NotImplemented
-        mesh = self._make_tilted_plane_mesh() if uses_tilted_mesh else None
-
-        x_inside, y_inside, z_inside = coords_inside
-        x_grid, y_grid = np.meshgrid(x_inside, y_inside, indexing="ij")
-        xs = x_grid.flatten()
-        ys = y_grid.flatten()
-        inside_view = is_inside[inds_inside]
-
-        def inside_z_slice(z_pos: float) -> NDArray[bool]:
-            return transformed.inside(xs, ys, np.full(xs.shape, z_pos)).reshape(x_grid.shape)
-
-        for z_ind, z_pos in enumerate(z_inside):
-            if mesh is None:
-                # Containment needs exact sections; cleanup is only for plotting artifacts.
-                try:
-                    sections = transformed.intersections_plane(z=z_pos, cleanup=False)
-                except shapely.errors.GEOSException:
-                    # Boundary-aligned exact PolySlab sections can become GEOS-invalid
-                    # after a 2D transform on some release platforms. Regression:
-                    # test_polyslab_transformed_geos_fallback.
-                    inside_view[:, :, z_ind] = inside_z_slice(z_pos)
-                    continue
-            else:
-                origin = np.dot(transformed.inverse, (0.0, 0.0, z_pos, 1.0))[:3]
-                section = mesh.section(plane_origin=origin, plane_normal=normal)
-                if section is None:
-                    # A plane tangent to an edge or vertex has no polygon section, but
-                    # ``inside`` is boundary-inclusive. Fall back for that degenerate slice only.
-                    signed_dist = np.dot(mesh.vertices - origin, normal_array)
-                    if np.any(np.isclose(signed_dist, 0.0, atol=fp_eps)) and (
-                        np.all(signed_dist >= -fp_eps) or np.all(signed_dist <= fp_eps)
-                    ):
-                        inside_view[:, :, z_ind] = inside_z_slice(z_pos)
-                    continue
-                path, _ = section.to_2D(to_2D=transform)
-                sections = path.polygons_full
-            sections = list(sections)
-            if not sections:
-                # Axis-aligned sections and ``trimesh`` sections can both reduce to only
-                # line/point boundary contact, while ``inside`` is boundary-inclusive.
-                inside_view[:, :, z_ind] = inside_z_slice(z_pos)
-                continue
-            # mitred like the face polygons of ``inside``, so both paths agree near corners
-            section = shapely.unary_union(sections).buffer(
-                fp_eps, join_style="mitre", mitre_limit=1e10
-            )
-            shapely.prepare(section)
-            inside_view[:, :, z_ind] = shapely.contains_xy(section, x=xs, y=ys).reshape(
-                x_grid.shape
-            )
-        return is_inside
-
-    def _raise_if_traced(self, operation: str) -> None:
-        """Raise ``AdjointError`` if this slab carries tracers, which ``operation`` cannot handle."""
-        if self._strip_traced_fields():
-            raise AdjointError(
-                f"'PolySlab' {operation} do not support autograd-traced fields. Call it on "
-                "'polyslab.to_static()' to get the shapes without derivative information."
-            )
-
-    @verify_packages_import(["trimesh"])
-    def _make_tilted_plane_mesh(self) -> Any:
-        """Return a trimesh representation for tilted plane intersections."""
-        import trimesh
-
-        if self._has_vertical_sidewall:
-            base_poly = self._discretized_reference_polygon
-            top_poly = base_poly
-        else:
-            base_poly = self.base_polygon
-            top_poly = self.top_polygon
-
-        if len(base_poly) > _MAX_POLYSLAB_VERTICES_FOR_TRIANGULATION:
-            log.warning(
-                f"Processing PolySlabs with over {_MAX_POLYSLAB_VERTICES_FOR_TRIANGULATION} vertices can be slow.",
-                log_once=True,
-            )
-        base_triangles = triangulation.triangulate(base_poly)
-        top_triangles = (
-            base_triangles if self._has_vertical_sidewall else triangulation.triangulate(top_poly)
-        )
-
-        n = len(base_poly)
-        faces = (
-            [[a, b, c] for c, b, a in base_triangles]
-            + [[n + a, n + b, n + c] for a, b, c in top_triangles]
-            + [(i, (i + 1) % n, n + i) for i in range(n)]
-            + [((i + 1) % n, n + ((i + 1) % n), n + i) for i in range(n)]
-        )
-
-        x = np.hstack((base_poly[:, 0], top_poly[:, 0]))
-        y = np.hstack((base_poly[:, 1], top_poly[:, 1]))
-        z = np.hstack((np.full(n, self.slab_bounds[0]), np.full(n, self.slab_bounds[1])))
-        vertices = np.vstack(self.unpop_axis(z, (x, y), self.axis)).T
-        return trimesh.Trimesh(vertices, faces)
-
-    @verify_packages_import(["trimesh"])
-    def _do_intersections_tilted_plane(
-        self,
-        normal: Coordinate,
-        origin: Coordinate,
-        to_2D: MatrixReal4x4,
-        quad_segs: int | None = None,
-    ) -> list[Shapely]:
-        """Return a list of shapely geometries at the plane specified by normal and origin.
-
-        Parameters
-        ----------
-        normal : Coordinate
-            Vector defining the normal direction to the plane.
-        origin : Coordinate
-            Vector defining the plane origin.
-        to_2D : MatrixReal4x4
-            Transformation matrix to apply to resulting shapes.
-        quad_segs : Optional[int] = None
-            Number of segments used to discretize circular shapes. Not used for PolySlab geometry.
-
-        Returns
-        -------
-        list[shapely.geometry.base.BaseGeometry]
-            List of 2D shapes that intersect plane.
-            For more details refer to
-            `Shapely's Documentation <https://shapely.readthedocs.io/en/stable/project.html>`_.
-        """
-        self._raise_if_traced("tilted plane intersections ('intersections_tilted_plane')")
-        mesh = self._make_tilted_plane_mesh()
-        section = mesh.section(plane_origin=origin, plane_normal=normal)
-        if section is None:
-            return []
-        path, _ = section.to_2D(to_2D=to_2D)
-        return path.polygons_full
-
-    def _intersections_normal(self, z: float, quad_segs: int | None = None) -> list[Shapely]:
-        """Find shapely geometries intersecting planar geometry with axis normal to slab.
-
-        Parameters
-        ----------
-        z : float
-            Position along the axis normal to slab.
-
-        Returns
-        -------
-        list[shapely.geometry.base.BaseGeometry]
-            List of 2D shapes that intersect plane.
-            For more details refer to
-            `Shapely's Documentation <https://shapely.readthedocs.io/en/stable/project.html>`_.
-        """
-        if self._has_vertical_sidewall:
-            # Use discretized polygon for arc segments
-            poly_vertices = self._discretized_reference_polygon
-            return [self.make_shapely_polygon(poly_vertices)]
-
-        z0 = self.center_axis
-        z_local = z - z0  # distance to the middle
-        dist = -z_local * self._tanq
-        vertices_z = self._shift_vertices(self.middle_polygon, dist)[0]
-        return [self.make_shapely_polygon(vertices_z)]
-
-    def _intersections_side(self, position: float, axis: int) -> list[Shapely]:
-        """Find shapely geometries intersecting planar geometry with axis orthogonal to slab.
-
-        For slanted polyslab, the procedure is as follows,
-        1) Find out all z-coordinates where the plane will intersect directly with a vertex.
-        Denote the coordinates as (z_0, z_1, z_2, ... )
-        2) Find out all polygons that can be formed between z_i and z_{i+1}. There are two
-        types of polygons:
-            a) formed by the plane intersecting the edges
-            b) formed by the plane intersecting the vertices.
-            For either type, one needs to compute:
-                i) intersecting position
-                ii) angle between the plane and the intersecting edge
-            For a), both are straightforward to compute; while for b), one needs to compute
-            which edge the plane will slide into.
-        3) Looping through z_i, and merge all polygons. The partition by z_i is because once
-        the plane intersects the vertex, it can intersect with other edges during
-        the extrusion.
-
-        Parameters
-        ----------
-        position : float
-            Position along ``axis``.
-        axis : int
-            Integer index into 'xyz' (0,1,2).
-
-        Returns
-        -------
-        list[shapely.geometry.base.BaseGeometry]
-            List of 2D shapes that intersect plane.
-            For more details refer to
-            `Shapely's Documentation <https://shapely.readthedocs.io/en/stable/project.html>`_.
-        """
-
-        self._raise_if_traced(
-            "intersections with planes parallel to the slab axis ('intersections_plane')"
-        )
-
-        # find out all z_i where the plane will intersect the vertex
-        z0 = self.center_axis
-        z_base = z0 - self.finite_length_axis / 2
-
-        axis_ordered = self._order_axis(axis)
-        height_list = self._find_intersecting_height(position, axis_ordered)
-        polys = []
-
-        # looping through z_i to assemble the polygons
-        height_list = np.append(height_list, self.finite_length_axis)
-        h_base = 0.0
-        for h_top in height_list:
-            # length within between top and bottom
-            h_length = h_top - h_base
-
-            # coordinate of each subsection
-            z_min = z_base + h_base
-            z_max = np.inf if np.isposinf(h_top) else z_base + h_top
-
-            # for vertical sidewall, no need for complications
-            if self._has_vertical_sidewall:
-                ints_y, ints_angle = self._find_intersecting_ys_angle_vertical(
-                    self._discretized_reference_polygon, position, axis_ordered
-                )
-            else:
-                if self._has_arc_segments:
-                    raise NotImplementedError(
-                        "Arc segments are not supported with slanted sidewalls in "
-                        "_intersections_side. Update _shift_vertices and this method to handle "
-                        "arc geometry before lifting the sidewall_angle restriction."
-                    )
-                # for slanted sidewall, move up by `fp_eps` in case vertices are degenerate at the base.
-                dist = -(h_base - self.finite_length_axis / 2 + fp_eps) * self._tanq
-                vertices = self._shift_vertices(self.middle_polygon, dist)[0]
-                ints_y, ints_angle = self._find_intersecting_ys_angle_slant(
-                    vertices, position, axis_ordered
-                )
-
-            # make polygon with intersections and z axis information
-            for y_index in range(len(ints_y) // 2):
-                y_min = ints_y[2 * y_index]
-                y_max = ints_y[2 * y_index + 1]
-                minx, miny = self._order_by_axis(plane_val=y_min, axis_val=z_min, axis=axis)
-                maxx, maxy = self._order_by_axis(plane_val=y_max, axis_val=z_max, axis=axis)
-
-                if self._has_vertical_sidewall:
-                    polys.append(self.make_shapely_box(minx, miny, maxx, maxy))
-                else:
-                    angle_min = ints_angle[2 * y_index]
-                    angle_max = ints_angle[2 * y_index + 1]
-
-                    angle_min = np.arctan(np.tan(self.sidewall_angle) / np.sin(angle_min))
-                    angle_max = np.arctan(np.tan(self.sidewall_angle) / np.sin(angle_max))
-
-                    dy_min = h_length * np.tan(angle_min)
-                    dy_max = h_length * np.tan(angle_max)
-
-                    x1, y1 = self._order_by_axis(plane_val=y_min, axis_val=z_min, axis=axis)
-                    x2, y2 = self._order_by_axis(plane_val=y_max, axis_val=z_min, axis=axis)
-                    x3, y3 = self._order_by_axis(
-                        plane_val=y_max - dy_max, axis_val=z_max, axis=axis
-                    )
-                    x4, y4 = self._order_by_axis(
-                        plane_val=y_min + dy_min, axis_val=z_max, axis=axis
-                    )
-                    vertices = ((x1, y1), (x2, y2), (x3, y3), (x4, y4))
-                    polys.append(self.make_shapely_polygon(vertices).buffer(0))
-            # update the base coordinate for the next subsection
-            h_base = h_top
-
-        # merge touching polygons
-        polys_union = shapely.unary_union(polys, grid_size=base.POLY_GRID_SIZE)
-        if polys_union.geom_type == "Polygon":
-            return [polys_union]
-        if polys_union.geom_type == "MultiPolygon":
-            return polys_union.geoms
-        # in other cases, just return the original unmerged polygons
-        return polys
-
-    def _find_intersecting_height(self, position: float, axis: int) -> NDArray:
-        """Found a list of height where the plane will intersect with the vertices;
-        For vertical sidewall, just return np.array([]).
-        Assumes axis is handles so this function works on xy plane.
-
-        Parameters
-        ----------
-        position : float
-            position along axis.
-        axis : int
-            Integer index into 'xyz' (0,1,2).
-
-        Returns
-        np.ndarray
-            Height (relative to the base) where the plane will intersect with vertices.
-        """
-        if self._has_vertical_sidewall:
-            return np.array([])
-
-        if self._has_arc_segments:
-            raise NotImplementedError(
-                "Arc segments are not supported with slanted sidewalls in "
-                "_find_intersecting_height. Update this method to use discretized "
-                "arc geometry before lifting the sidewall_angle restriction."
-            )
-
-        # shift rate
-        dist = 1.0
-        shift_x, shift_y = PolySlab._shift_vertices(self.middle_polygon, dist)[2]
-        shift_val = shift_x if axis == 0 else shift_y
-        shift_val[np.isclose(shift_val, 0, rtol=_IS_CLOSE_RTOL)] = np.inf  # for static vertices
-
-        # distance to the plane in the direction of vertex shifting
-        distance = self.middle_polygon[:, axis] - position
-        height = distance / self._tanq / shift_val + self.finite_length_axis / 2
-        height = np.unique(height)
-        # further filter very close ones
-        is_not_too_close = np.insert((np.diff(height) > fp_eps), 0, True)
-        height = height[is_not_too_close]
-
-        height = height[height > fp_eps]
-        height = height[height < self.finite_length_axis - fp_eps]
-        return height
-
-    def _find_intersecting_ys_angle_vertical(
-        self,
-        vertices: NDArray,
-        position: float,
-        axis: int,
-        exclude_on_vertices: bool = False,
-    ) -> tuple[NDArray, NDArray]:
-        """Finds pairs of forward and backwards vertices where polygon intersects position at axis,
-        Find intersection point (in y) assuming straight line,and intersecting angle between plane
-        and edges. (For unslanted polyslab).
-           Assumes axis is handles so this function works on xy plane.
-
-        Parameters
-        ----------
-        vertices : np.ndarray
-            Shape (N, 2) defining the polygon vertices in the xy-plane.
-        position : float
-            position along axis.
-        axis : int
-            Integer index into 'xyz' (0,1,2).
-        exclude_on_vertices : bool = False
-            Whether to exclude those intersecting directly with the vertices.
-
-        Returns
-        -------
-        Union[np.ndarray, np.ndarray]
-            List of intersection points along y direction.
-            List of angles between plane and edges.
-        """
-
-        vertices_axis = vertices
-
-        # flip vertices x,y for axis = y
-        if axis == 1:
-            vertices_axis = np.roll(vertices_axis, shift=1, axis=1)
-
-        # get the forward vertices
-        vertices_f = np.roll(vertices_axis, shift=-1, axis=0)
-
-        # x coordinate of the two sets of vertices
-        x_vertices_f, _ = vertices_f.T
-        x_vertices_axis, _ = vertices_axis.T
-
-        # Find which segments intersect:
-        # 1. Strictly crossing: one endpoint strictly left, one strictly right
-        # 2. Touching: exactly one endpoint on the plane (xor), which excludes
-        #    edges lying entirely on the plane (both endpoints at position).
-        orig_on_plane = np.isclose(x_vertices_axis, position, rtol=_IS_CLOSE_RTOL)
-        f_on_plane = np.roll(orig_on_plane, shift=-1)
-        crosses_b = (x_vertices_axis > position) & (x_vertices_f < position)
-        crosses_f = (x_vertices_axis < position) & (x_vertices_f > position)
-
-        if exclude_on_vertices:
-            # exclude vertices at the position
-            not_touching = np.logical_not(orig_on_plane | f_on_plane)
-            intersects_segment = (crosses_b | crosses_f) & not_touching
-        else:
-            single_touch = np.logical_xor(orig_on_plane, f_on_plane)
-            intersects_segment = crosses_b | crosses_f | single_touch
-
-        iverts_b = vertices_axis[intersects_segment]
-        iverts_f = vertices_f[intersects_segment]
-
-        # intersecting positions and angles
-        ints_y = []
-        ints_angle = []
-        for vertices_f_local, vertices_b_local in zip(iverts_b, iverts_f):
-            x1, y1 = vertices_f_local
-            x2, y2 = vertices_b_local
-            slope = (y2 - y1) / (x2 - x1)
-            y = y1 + slope * (position - x1)
-            ints_y.append(y)
-            ints_angle.append(np.pi / 2 - np.arctan(np.abs(slope)))
-
-        ints_y = np.array(ints_y)
-        ints_angle = np.array(ints_angle)
-
-        # Get rid of duplicate intersection points (vertices counted twice if directly on position)
-        ints_y_sort, sort_index = np.unique(ints_y, return_index=True)
-        ints_angle_sort = ints_angle[sort_index]
-
-        # For tangent touches (vertex on plane, both neighbors on same side),
-        # add y-value back to form a degenerate pair
-        if not exclude_on_vertices:
-            n = len(vertices_axis)
-            for idx in np.where(orig_on_plane)[0]:
-                prev_on = orig_on_plane[(idx - 1) % n]
-                next_on = orig_on_plane[(idx + 1) % n]
-                if not prev_on and not next_on:
-                    prev_side = x_vertices_axis[(idx - 1) % n] > position
-                    next_side = x_vertices_axis[(idx + 1) % n] > position
-                    if prev_side == next_side:
-                        ints_y_sort = np.append(ints_y_sort, vertices_axis[idx, 1])
-                        ints_angle_sort = np.append(ints_angle_sort, 0)
-
-            sort_index = np.argsort(ints_y_sort)
-            ints_y_sort = ints_y_sort[sort_index]
-            ints_angle_sort = ints_angle_sort[sort_index]
-        return ints_y_sort, ints_angle_sort
-
-    def _find_intersecting_ys_angle_slant(
-        self, vertices: NDArray, position: float, axis: int
-    ) -> tuple[NDArray, NDArray]:
-        """Finds pairs of forward and backwards vertices where polygon intersects position at axis,
-        Find intersection point (in y) assuming straight line,and intersecting angle between plane
-        and edges. (For slanted polyslab)
-           Assumes axis is handles so this function works on xy plane.
-
-        Parameters
-        ----------
-        vertices : np.ndarray
-            Shape (N, 2) defining the polygon vertices in the xy-plane.
-        position : float
-            position along axis.
-        axis : int
-            Integer index into 'xyz' (0,1,2).
-
-        Returns
-        -------
-        Union[np.ndarray, np.ndarray]
-            List of intersection points along y direction.
-            List of angles between plane and edges.
-        """
-
-        if self._has_arc_segments:
-            raise NotImplementedError(
-                "Arc segments are not supported with slanted sidewalls in "
-                "_find_intersecting_ys_angle_slant. Update this method to use "
-                "discretized arc geometry before lifting the sidewall_angle restriction."
-            )
-
-        vertices_axis = vertices.copy()
-        # flip vertices x,y for axis = y
-        if axis == 1:
-            vertices_axis = np.roll(vertices_axis, shift=1, axis=1)
-
-        # get the forward vertices
-        vertices_f = np.roll(vertices_axis, shift=-1, axis=0)
-        # get the backward vertices
-        vertices_b = np.roll(vertices_axis, shift=1, axis=0)
-
-        ## First part, plane intersects with edges, same as vertical
-        ints_y, ints_angle = self._find_intersecting_ys_angle_vertical(
-            vertices, position, axis, exclude_on_vertices=True
-        )
-        ints_y = ints_y.tolist()
-        ints_angle = ints_angle.tolist()
-
-        ## Second part, plane intersects directly with vertices
-        # vertices on the intersection
-        intersects_on = np.isclose(vertices_axis[:, 0], position, rtol=_IS_CLOSE_RTOL)
-        iverts_on = vertices_axis[intersects_on]
-        # position of the neighbouring vertices
-        iverts_b = vertices_b[intersects_on]
-        iverts_f = vertices_f[intersects_on]
-        # shift rate
-        dist = -np.sign(self.sidewall_angle)
-        shift_x, shift_y = self._shift_vertices(self.middle_polygon, dist)[2]
-        shift_val = shift_x if axis == 0 else shift_y
-        shift_val = shift_val[intersects_on]
-
-        for vertices_f_local, vertices_b_local, vertices_on_local, shift_local in zip(
-            iverts_f, iverts_b, iverts_on, shift_val
-        ):
-            x_on, y_on = vertices_on_local
-            x_f, y_f = vertices_f_local
-            x_b, y_b = vertices_b_local
-
-            num_added = 0  # keep track the number of added vertices
-            slope = []  # list of slopes for added vertices
-            # case 1, shifting velocity is 0
-            if np.isclose(shift_local, 0, rtol=_IS_CLOSE_RTOL):
-                ints_y.append(y_on)
-                # Slope w.r.t. forward and backward should equal,
-                # just pick one of them.
-                slope.append((y_on - y_b) / (x_on - x_b))
-                ints_angle.append(np.pi / 2 - np.arctan(np.abs(slope[0])))
-                continue
-
-            # case 2, shifting towards backward direction
-            if (x_b - position) * shift_local < 0:
-                ints_y.append(y_on)
-                slope.append((y_on - y_b) / (x_on - x_b))
-                num_added += 1
-
-            # case 3, shifting towards forward direction
-            if (x_f - position) * shift_local < 0:
-                ints_y.append(y_on)
-                slope.append((y_on - y_f) / (x_on - x_f))
-                num_added += 1
-
-            # in case 2, and case 3, if just num_added = 1
-            if num_added == 1:
-                ints_angle.append(np.pi / 2 - np.arctan(np.abs(slope[0])))
-            # if num_added = 2, the order of the two new vertices needs to handled correctly;
-            # it should be sorted according to the -slope * moving direction
-            elif num_added == 2:
-                dressed_slope = [-s_i * shift_local for s_i in slope]
-                sort_index = np.argsort(np.array(dressed_slope))
-                sorted_slope = np.array(slope)[sort_index]
-
-                ints_angle.append(np.pi / 2 - np.arctan(np.abs(sorted_slope[0])))
-                ints_angle.append(np.pi / 2 - np.arctan(np.abs(sorted_slope[1])))
-
-        ints_y = np.array(ints_y)
-        ints_angle = np.array(ints_angle)
-
-        sort_index = np.argsort(ints_y)
-        ints_y_sort = ints_y[sort_index]
-        ints_angle_sort = ints_angle[sort_index]
-
-        return ints_y_sort, ints_angle_sort
-
-    @cached_property
-    def bounds(self) -> Bound:
-        """Returns bounding box min and max coordinates. The dilation and slant angle are not
-        taken into account exactly for speed. Instead, the polygon may be slightly smaller than
-        the returned bounds, but it should always be fully contained.
-
-        Returns
-        -------
-        tuple[float, float, float], tuple[float, float float]
-            Min and max bounds packaged as ``(minx, miny, minz), (maxx, maxy, maxz)``.
-        """
-
-        # check for the maximum possible contribution from dilation/slant on each side
-        max_offset = self.dilation
-        if not self._has_vertical_sidewall:
-            if self.reference_plane == "bottom":
-                max_offset += max(0, -self._tanq * self.finite_length_axis)
-            elif self.reference_plane == "top":
-                max_offset += max(0, self._tanq * self.finite_length_axis)
-            elif self.reference_plane == "middle":
-                max_offset += max(0, abs(self._tanq) * self.finite_length_axis / 2)
-
-        # special care when dilated
-        if max_offset > 0:
-            dilated_vertices = self._shift_vertices(
-                self._proper_vertices(self.vertices), max_offset
-            )[0]
-            xmin, ymin = np.amin(dilated_vertices, axis=0)
-            xmax, ymax = np.amax(dilated_vertices, axis=0)
-        else:
-            # otherwise, bounds are directly based on the supplied vertices
-            xmin, ymin = np.amin(self.vertices, axis=0)
-            xmax, ymax = np.amax(self.vertices, axis=0)
-
-        # Account for arc segments extending beyond chord endpoints
-        if self._has_arc_segments:
-            vertices = self._canonical_vertices_and_bulges[0]
-            arc_mins, arc_maxs = _PolyBulgeUtil._polygon_arcs_bounds(vertices, self._bulge_data)
-            xmin = min(xmin, np.min(arc_mins[:, 0]))
-            ymin = min(ymin, np.min(arc_mins[:, 1]))
-            xmax = max(xmax, np.max(arc_maxs[:, 0]))
-            ymax = max(ymax, np.max(arc_maxs[:, 1]))
-
-        # get bounds in (local) z
-        zmin, zmax = self.slab_bounds
-
-        # rearrange axes
-        coords_min = self.unpop_axis(zmin, (xmin, ymin), axis=self.axis)
-        coords_max = self.unpop_axis(zmax, (xmax, ymax), axis=self.axis)
-        return (tuple(coords_min), tuple(coords_max))
-
-    def _extrusion_length_to_offset_distance(self, extrusion: float) -> float:
-        """Convert extrusion length to offset distance."""
-        return -extrusion * self._tanq
-
-    @staticmethod
-    def _area(vertices: NDArray) -> float:
-        """Compute the signed polygon area (positive for CCW orientation).
-
-        Parameters
-        ----------
-        vertices : np.ndarray
-            Shape (N, 2) defining the polygon vertices in the xy-plane.
-
-        Returns
-        -------
-        float
-            Signed polygon area (positive for CCW orientation).
-        """
-        vert_shift = np.roll(vertices, axis=0, shift=-1)
-
-        xs, ys = vertices.T
-        xs_shift, ys_shift = vert_shift.T
-
-        term1 = xs * ys_shift
-        term2 = ys * xs_shift
-        return np.sum(term1 - term2) * 0.5
-
-    @staticmethod
-    def _signed_area_with_bulges(vertices: NDArray, bulges: ArrayFloat1D) -> float:
-        """Compute the signed polygon area including arc segment contributions.
-
-        Parameters
-        ----------
-        vertices : np.ndarray
-            Shape (N, 2) defining the polygon vertices in the xy-plane.
-        bulges : ArrayFloat1D
-            Shape (N,) bulge values for each edge.
-
-        Returns
-        -------
-        float
-            Signed polygon area (positive for CCW orientation).
-        """
-        area = PolySlab._area(vertices)
-        bulge_data = _PolyBulgeUtil._compute_bulge_data(vertices, bulges)
-        if np.any(bulge_data["arc_mask"]):
-            area += _PolyBulgeUtil._arc_segment_area(bulge_data)
-        return area
-
-    @staticmethod
-    def _perimeter(vertices: NDArray) -> float:
-        """Compute the polygon perimeter.
-
-        Parameters
-        ----------
-        vertices : np.ndarray
-            Shape (N, 2) defining the polygon vertices in the xy-plane.
-
-        Returns
-        -------
-        float
-            Polygon perimeter.
-        """
-
-        vert_shift = np.roll(vertices, axis=0, shift=-1)
-        squared_diffs = (vertices - vert_shift) ** 2
-
-        # distance along each edge
-        dists = np.sqrt(squared_diffs.sum(axis=-1))
-
-        # total distance along all edges
-        return np.sum(dists)
-
-    @staticmethod
-    def _orient(vertices: NDArray) -> NDArray:
-        """Return a CCW-oriented polygon.
-
-        Parameters
-        ----------
-        vertices : np.ndarray
-            Shape (N, 2) defining the polygon vertices in the xy-plane.
-
-        Returns
-        -------
-        np.ndarray
-            Vertices of a CCW-oriented polygon.
-        """
-        return vertices if PolySlab._area(vertices) > 0 else vertices[::-1, :]
-
-    @staticmethod
-    def _remove_duplicate_vertices(vertices: NDArray) -> NDArray:
-        """Remove redundant/identical nearest neighbour vertices.
-
-        Parameters
-        ----------
-        vertices : np.ndarray
-            Shape (N, 2) defining the polygon vertices in the xy-plane.
-
-        Returns
-        -------
-        np.ndarray
-            Vertices of polygon.
-        """
-        return remove_adjacent_duplicate_vertices(vertices, rtol=_IS_CLOSE_RTOL)
-
-    @staticmethod
-    def _proper_vertices(vertices: ArrayFloat2D) -> NDArray:
-        """convert vertices to np.array format,
-        removing duplicate neighbouring vertices,
-        and oriented in CCW direction.
-
-        Returns
-        -------
-        ArrayLike[float, float]
-           The vertices of the polygon for internal use.
-        """
-        vertices_np = np.array(vertices)
-        return PolySlab._orient(PolySlab._remove_duplicate_vertices(vertices_np))
-
-    @staticmethod
-    def _neighbor_vertices_crossing_detection(
-        vertices: NDArray, dist: float, ignore_at_dist: bool = True
-    ) -> float:
-        """Detect if neighboring vertices will cross after a dilation distance dist.
-
-        Parameters
-        ----------
-        vertices : np.ndarray
-            Shape (N, 2) defining the polygon vertices in the xy-plane.
-        dist : float
-            Distance to offset.
-        ignore_at_dist : bool, optional
-            whether to ignore the event right at ``dist`.
-
-        Returns
-        -------
-        float
-            the absolute value of the maximal allowed dilation
-            if there are any crossing, otherwise return ``None``.
-        """
-        # ignore the event that occurs right at the offset distance
-        if ignore_at_dist:
-            dist -= fp_eps * dist / abs(dist)
-
-        edge_length, edge_reduction = PolySlab._edge_length_and_reduction_rate(vertices)
-        length_remaining = edge_length - edge_reduction * dist
-
-        if np.any(length_remaining < 0):
-            index_oversized = length_remaining < 0
-            max_dist = np.min(
-                np.abs(edge_length[index_oversized] / edge_reduction[index_oversized])
-            )
-            return max_dist
-        return None
+        return polygons.area(self.vertices) > 0
 
     @staticmethod
     def array_to_vertices(arr_vertices: NDArray) -> ArrayFloat2D:
@@ -1885,172 +514,7 @@ class PolySlab(base.Planar):
                 "not the chord directions."
             )
 
-        def normalize(v: NDArray) -> NDArray:
-            return v / np.linalg.norm(v, axis=0)
-
-        vs_orig = self.reference_polygon.T
-        vs_next = np.roll(vs_orig, axis=-1, shift=-1)
-        vs_previous = np.roll(vs_orig, axis=-1, shift=+1)
-
-        asp = normalize(vs_next - vs_orig)
-        asm = normalize(vs_previous - vs_orig)
-
-        cos_angle = asp[0] * asm[0] + asp[1] * asm[1]
-        sin_angle = asp[0] * asm[1] - asp[1] * asm[0]
-
-        angle = np.arccos(cos_angle)
-        # concave angles
-        angle[sin_angle < 0] = 2 * np.pi - angle[sin_angle < 0]
-        return angle
-
-    @staticmethod
-    def _shift_vertices(
-        vertices: NDArray, dist: float
-    ) -> tuple[NDArray, NDArray, tuple[NDArray, NDArray]]:
-        """Shifts the vertices of a polygon outward uniformly by distances
-        `dists`.
-
-        Parameters
-        ----------
-        np.ndarray
-            Shape (N, 2) defining the polygon vertices in the xy-plane.
-        dist : float
-            Distance to offset.
-
-        Returns
-        -------
-        tuple[np.ndarray, np.narray,tuple[np.ndarray,np.ndarray]]
-            New polygon vertices;
-            and the shift of vertices in direction parallel to the edges.
-            Shift along x and y direction.
-        """
-
-        # a traced zero shift takes the general path, which keeps d(vertices)/d(dist)
-        if not hasbox(dist) and math.isclose(dist, 0):
-            return vertices, np.zeros(vertices.shape[0], dtype=float), None
-
-        return PolySlabCore.shift_vertices(vertices, dist)
-
-    @staticmethod
-    def _edge_length_and_reduction_rate(
-        vertices: NDArray,
-    ) -> tuple[NDArray, NDArray]:
-        """Edge length of reduction rate of each edge with unit offset length.
-
-        Parameters
-        ----------
-        vertices : np.ndarray
-            Shape (N, 2) defining the polygon vertices in the xy-plane.
-
-        Returns
-        -------
-        tuple[np.ndarray, np.narray]
-            edge length, and reduction rate
-        """
-
-        # edge length
-        vs_orig = copy(vertices.T)
-        vs_next = np.roll(copy(vs_orig), axis=-1, shift=-1)
-        edge_length = np.linalg.norm(vs_next - vs_orig, axis=0)
-
-        # edge length remaining
-        dist = 1
-        parallel_shift = PolySlab._shift_vertices(vertices, dist)[1]
-        parallel_shift_p = np.roll(copy(parallel_shift), shift=-1)
-        edge_reduction = -(parallel_shift + parallel_shift_p)
-        return edge_length, edge_reduction
-
-    @staticmethod
-    def _heal_polygon(vertices: NDArray) -> NDArray:
-        """heal a self-intersecting polygon."""
-        shapely_poly = PolySlab.make_shapely_polygon(vertices)
-        if shapely_poly.is_valid:
-            return vertices
-        elif hasbox(vertices):
-            raise NotImplementedError(
-                "The dilation caused damage to the polygon. "
-                "Automatically healing this is currently not supported when "
-                "differentiating w.r.t. the vertices. Try increasing the spacing "
-                "between vertices or reduce the amount of dilation."
-            )
-        # perform healing
-        poly_heal = shapely.make_valid(shapely_poly)
-        return PolySlab._proper_vertices(list(poly_heal.exterior.coords))
-
-    def _volume(self, bounds: Bound) -> float:
-        """Returns object's volume within given bounds."""
-        if hasbox(self.bulges) or (self._has_arc_segments and hasbox(self.vertices)):
-            raise AdjointError(
-                "Direct differentiation of 'PolySlab.volume()' with respect to 'bulges' "
-                "or arc-segment 'vertices' "
-                "is not supported. Use 'polyslab.to_static().volume()' for a value "
-                "without derivatives."
-            )
-
-        z_min, z_max = self.slab_bounds
-
-        z_min = max(z_min, bounds[0][self.axis])
-        z_max = min(z_max, bounds[1][self.axis])
-
-        length = z_max - z_min
-
-        # Use arc-aware area calculation when arc segments present
-        if self._has_arc_segments:
-            arc_correction = _PolyBulgeUtil._arc_segment_area(self._bulge_data)
-            top_area = abs(self._area(self.top_polygon) + arc_correction)
-            base_area = abs(self._area(self.base_polygon) + arc_correction)
-        else:
-            top_area = abs(self._area(self.top_polygon))
-            base_area = abs(self._area(self.base_polygon))
-
-        # https://mathworld.wolfram.com/PyramidalFrustum.html
-        return 1.0 / 3.0 * length * (top_area + base_area + np.sqrt(top_area * base_area))
-
-    def _surface_area(self, bounds: Bound) -> float:
-        """Returns object's surface area within given bounds."""
-        if hasbox(self.bulges) or (self._has_arc_segments and hasbox(self.vertices)):
-            raise AdjointError(
-                "Direct differentiation of 'PolySlab.surface_area()' with respect to 'bulges' "
-                "or arc-segment 'vertices' "
-                "is not supported. Use 'polyslab.to_static().surface_area()' for a value "
-                "without derivatives."
-            )
-
-        area = 0
-
-        top_polygon = self.top_polygon
-        base_polygon = self.base_polygon
-
-        # Use arc-aware calculations when arc segments present
-        if self._has_arc_segments:
-            arc_correction = _PolyBulgeUtil._arc_segment_area(self._bulge_data)
-            top_area = abs(self._area(top_polygon) + arc_correction)
-            base_area = abs(self._area(base_polygon) + arc_correction)
-            top_perim = _PolyBulgeUtil._polygon_perimeter(top_polygon, self._bulge_data)
-            base_perim = _PolyBulgeUtil._polygon_perimeter(base_polygon, self._bulge_data)
-        else:
-            top_area = abs(self._area(top_polygon))
-            base_area = abs(self._area(base_polygon))
-            top_perim = self._perimeter(top_polygon)
-            base_perim = self._perimeter(base_polygon)
-
-        z_min, z_max = self.slab_bounds
-
-        if z_min < bounds[0][self.axis]:
-            z_min = bounds[0][self.axis]
-        else:
-            area += base_area
-
-        if z_max > bounds[1][self.axis]:
-            z_max = bounds[1][self.axis]
-        else:
-            area += top_area
-
-        length = z_max - z_min
-
-        area += 0.5 * (top_perim + base_perim) * length
-
-        return area
+        return polygons.interior_angles(self.reference_polygon)
 
     """ Autograd code """
 
@@ -2315,12 +779,10 @@ class PolySlab(base.Planar):
             angle = 4 * math.atan(abs(bulge))
             num = max(
                 settings.polyslab_bulge_min_segments,
-                math.ceil(angle / _ARC_DISCRETIZATION_ANGULAR_STEP),
+                math.ceil(angle / polygons.ARC_ANGULAR_STEP),
             )
             s = np.arange(num) / num
-            points, velocity, _, _ = _PolyBulgeUtil._arc_points_and_bulge_velocity(
-                start, end, bulge, s
-            )
+            points, velocity, _, _ = _arc_points_and_bulge_velocity(start, end, bulge, s)
             tangent = (end - start) / (2 * half_chord)
             local = (points - (start + end) / 2) / half_chord
             offsets = np.stack((local @ tangent, local @ [tangent[1], -tangent[0]]), axis=1)
@@ -2425,13 +887,13 @@ class PolySlab(base.Planar):
         vjp_per_vertex = scatter(forces_2d)
         if not math.isclose(self.dilation, 0) or not self._has_vertical_sidewall:
             offsets = self.dilation - (
-                sample_set.points.values[:, self.axis] - self.reference_axis_pos
+                sample_set.points.values[:, self.axis] - self._core.reference_axis_position
             ) * np.tan(self.sidewall_angle)
             # Offset vertices are v + distance * unit_shift(v). Accumulate the
             # distance-weighted forces before one pullback, including both dilation
             # and the sidewall offset at each height, rather than tracing every slice.
             offset_sign = 1.0 if self.is_ccw else -1.0
-            shift_vjp, _ = make_vjp(lambda v: self._shift_vertices(v, offset_sign)[0] - v)(
+            shift_vjp, _ = make_vjp(lambda v: polygons.shift_vertices(v, offset_sign)[0] - v)(
                 np.array(self.vertices)
             )
             vjp_per_vertex += shift_vjp(scatter(forces_2d * offsets[:, None]))
@@ -2450,7 +912,7 @@ class PolySlab(base.Planar):
         in_plane[:, self.axis] = 0.0
         in_plane = self.normalize_vect(in_plane)
         cos_theta = np.cos(get_static(self.sidewall_angle))
-        z_local = points[:, self.axis] - self.reference_axis_pos
+        z_local = points[:, self.axis] - self._core.reference_axis_position
         rate = -z_local / (cos_theta * cos_theta)
         return rate[:, None] * in_plane
 
@@ -2685,7 +1147,7 @@ class PolySlab(base.Planar):
         _dtype = settings.gradient_dtype_float
 
         theta = get_static(self.sidewall_angle)
-        z_ref = self.reference_axis_pos
+        z_ref = self._core.reference_axis_position
 
         cos_th = np.cos(theta)
         cos_th = np.clip(cos_th, 1e-12, 1.0)
@@ -2746,12 +1208,12 @@ class PolySlab(base.Planar):
         n_z = len(z_centers)
         z_centers_arr = np.asarray(z_centers, dtype=float)
         d_all = -(z_centers_arr - z_ref) * tan_th  # (n_z,)
-        # _shift_vertices() treats positive distances as outward offsets for CCW polygons.
+        # shift_vertices() treats positive distances as outward offsets for CCW polygons.
         # Preserve the caller's vertex order, but flip the offset for CW inputs so the
         # physical sidewall slices match the outward normals used by the VJP integrand.
-        offset_sign = 1.0 if PolySlab._area(get_static(vertices)) > 0 else -1.0
+        offset_sign = 1.0 if polygons.area(get_static(vertices)) > 0 else -1.0
         slice_vertices = np.asarray(
-            [self._shift_vertices(vertices, offset_sign * dist)[0] for dist in d_all],
+            [polygons.shift_vertices(vertices, offset_sign * dist)[0] for dist in d_all],
             dtype=float,
         )
         slice_next_vertices = np.roll(slice_vertices, -1, axis=1)
@@ -2761,7 +1223,7 @@ class PolySlab(base.Planar):
             end_offsets = -(np.asarray((_z0, _z1)) - z_ref) * tan_th
             # Shallow taper amplifies coordinate rounding into intersection-position error.
             end_vertices = np.asarray(
-                [self._shift_vertices(vertices, offset_sign * dist)[0] for dist in end_offsets],
+                [polygons.shift_vertices(vertices, offset_sign * dist)[0] for dist in end_offsets],
                 dtype=float,
             )
 
@@ -3329,7 +1791,7 @@ class PolySlab(base.Planar):
         """
         if math.isclose(self.dilation, 0) and self._has_vertical_sidewall:
             return self.vertices
-        proper_vertices = self._proper_vertices(self.vertices)
+        proper_vertices = polygons.proper_vertices(self.vertices)
         if len(proper_vertices) != len(self.vertices):
             raise AdjointError(
                 "Vertex gradients for a 'PolySlab' with nonzero 'dilation' or "
@@ -3347,7 +1809,7 @@ class PolySlab(base.Planar):
                 "changes the polygon topology. Reduce the magnitude of 'dilation'."
             )
         offset = self.dilation if self.is_ccw else -self.dilation
-        return self._shift_vertices(np.array(self.vertices), offset)[0]
+        return polygons.shift_vertices(np.array(self.vertices), offset)[0]
 
     def _edge_geometry_arrays(
         self,
@@ -3475,6 +1937,15 @@ class PolySlab(base.Planar):
     def scaled(self, x: float = 1.0, y: float = 1.0, z: float = 1.0) -> PolySlab:
         """Return a scaled copy of this geometry.
 
+        Scaling changes the polygon vertices and extrusion bounds, keeping the
+        sidewall-angle and dilation magnitudes fixed, as when magnifying a layout
+        with unchanged fabrication settings. Circular-arc bulge magnitudes are
+        also unchanged; nonuniform scaling of the vertices does not turn circular
+        arcs into ellipses. This is not an affine transform of the complete solid.
+        For that operation, use :class:`.Transformed` with its scaling matrix.
+        Negative factors reflect the geometry; reflection along the slab axis
+        swaps the reference plane and reverses the signed sidewall angle.
+
         Parameters
         ----------
         x : float = 1.0
@@ -3486,13 +1957,31 @@ class PolySlab(base.Planar):
 
         Returns
         -------
-        :class:`~tidy3d.Geometry`
-            Scaled copy of this geometry.
+        :class:`PolySlab`
+            Scaled copy with unchanged fabrication parameters, apart from
+            orientation changes under reflection.
         """
-        scale_normal, scale_in_plane = self.pop_axis((x, y, z), axis=self.axis)
-        scaled_vertices = self.vertices * np.array(scale_in_plane)
-        scaled_slab_bounds = tuple(scale_normal * bound for bound in self.slab_bounds)
-        return self.updated_copy(vertices=scaled_vertices, slab_bounds=scaled_slab_bounds)
+        factors = (x, y, z)
+        if np.any(np.isclose(get_static(factors), 0)):
+            raise Tidy3dError("Scaling factors cannot be zero or close to zero.")
+        scale_normal, scale_in_plane = self.pop_axis(factors, axis=self.axis)
+        scaled_bounds = tuple(scale_normal * bound for bound in self.slab_bounds)
+        angle, reference_plane, bulges = self.sidewall_angle, self.reference_plane, self.bulges
+        if get_static(scale_normal) < 0:
+            scaled_bounds = scaled_bounds[::-1]
+            angle = -angle
+            reference_plane = {"bottom": "top", "middle": "middle", "top": "bottom"}[
+                reference_plane
+            ]
+        if bulges is not None and get_static(scale_in_plane[0] * scale_in_plane[1]) < 0:
+            bulges = -np.array(bulges)
+        return self.updated_copy(
+            vertices=self.vertices * np.array(scale_in_plane),
+            slab_bounds=scaled_bounds,
+            sidewall_angle=angle,
+            reference_plane=reference_plane,
+            bulges=bulges,
+        )
 
     def rotated(self, angle: float, axis: Axis | Coordinate) -> PolySlab:
         """Return a rotated copy of this geometry.
@@ -3545,7 +2034,8 @@ class PolySlab(base.Planar):
             reflection = ReflectionFromPlane(normal=normal)
             reflected_vertices = reflection.reflect_vector(verts_3d)
             reflected_vertices = reflected_vertices[plane_axs, :].T
-            return self.updated_copy(vertices=reflected_vertices)
+            reflected_bulges = None if self.bulges is None else -np.array(self.bulges)
+            return self.updated_copy(vertices=reflected_vertices, bulges=reflected_bulges)
 
         return super().reflected(normal=normal)
 
@@ -3554,27 +2044,6 @@ class ComplexPolySlabBase(PolySlab):
     """Interface for dividing a complex polyslab where self-intersecting polygon can
     occur during extrusion. This class should not be used directly. Use instead
     :class:`plugins.polyslab.ComplexPolySlab`."""
-
-    def _inside_transformed_meshgrid(
-        self,
-        transformed: base.Transformed,
-        x: NDArray[float],
-        y: NDArray[float],
-        z: NDArray[float],
-    ) -> NotImplementedType:
-        """Request the generic transformed meshgrid path for complex PolySlabs."""
-        return NotImplemented
-
-    def inside(self, x: NDArray[float], y: NDArray[float], z: NDArray[float]) -> NDArray[bool]:
-        """Containment of the divided polyslabs: past a crossing event, shifting the polygon of
-        this complex polyslab gives a self-intersecting ring, not its cross-section."""
-        return self.geometry_group.inside(x, y, z)
-
-    def inside_meshgrid(
-        self, x: NDArray[float], y: NDArray[float], z: NDArray[float]
-    ) -> NDArray[bool]:
-        """Meshgrid containment of the divided polyslabs, each checked within its own bounds."""
-        return self.geometry_group.inside_meshgrid(x, y, z)
 
     @classmethod
     def from_gds(
@@ -3590,6 +2059,9 @@ class ComplexPolySlabBase(PolySlab):
         reference_plane: PlanePosition = "middle",
     ) -> list[PolySlab]:
         """Import :class:`.PolySlab` from a ``gdstk.Cell``.
+
+        Merging must leave polygonal area without holes; otherwise :class:`.SetupError`
+        is raised. For layouts with holes, see :meth:`.Geometry.from_gds`.
 
         Parameters
         ----------
@@ -3627,19 +2099,21 @@ class ComplexPolySlabBase(PolySlab):
             List of :class:`.PolySlab` objects sharing ``axis`` and  slab bound properties.
         """
 
-        all_vertices = PolySlab._load_gds_vertices(gds_cell, gds_layer, gds_dtype, gds_scale)
-        polyslabs = [
-            cls(
-                vertices=verts,
-                axis=axis,
-                slab_bounds=slab_bounds,
-                dilation=dilation,
-                sidewall_angle=sidewall_angle,
-                reference_plane=reference_plane,
-            )
-            for verts in all_vertices
-        ]
-        return [sub_poly for sub_polys in polyslabs for sub_poly in sub_polys.sub_polyslabs]
+        from tidy3d.em.translate.geometry import from_core
+
+        records = PolySlab._records_from_gds(
+            gds_cell,
+            axis,
+            slab_bounds,
+            gds_layer,
+            gds_dtype,
+            gds_scale,
+            dilation,
+            sidewall_angle,
+            reference_plane,
+            divide=True,
+        )
+        return [from_core(record) for record in records]
 
     @cached_property
     def geometry_group(self) -> base.GeometryGroup:
@@ -3655,6 +2129,7 @@ class ComplexPolySlabBase(PolySlab):
         return base.GeometryGroup(geometries=self.sub_polyslabs)
 
     @cached_property
+    @at_core
     def sub_polyslabs(self) -> list[PolySlab]:
         """Divide a complex polyslab into a list of simple polyslabs.
         Only neighboring vertex-vertex crossing events are treated in this
@@ -3665,152 +2140,16 @@ class ComplexPolySlabBase(PolySlab):
         list[PolySlab]
             A list of simple polyslabs.
         """
-        sub_polyslab_list = []
-        num_division_count = 0
-        # initialize sub-polyslab parameters
-        sub_polyslab_dict = self.model_dump(exclude={TYPE_TAG_STR}).copy()
-        # no extrusion to march over: the polygon cannot self-intersect
-        if self._has_vertical_sidewall or self.finite_length_axis == 0:
-            return [PolySlab.model_validate(sub_polyslab_dict)]
-
-        sub_polyslab_dict.update({"dilation": 0})  # dilation accounted in setup
-        # initialize offset distance
-        offset_distance = 0
-
-        for dist_val in self._dilation_length:
-            dist_now = 0.0
-            vertices_now = self.reference_polygon
-
-            # constructing sub-polyslabs until reaching the base/top
-            while not math.isclose(dist_now, dist_val):
-                # bounds for sub-polyslabs assuming no self-intersection
-                slab_bounds = [
-                    self._dilation_value_at_reference_to_coord(dist_now),
-                    self._dilation_value_at_reference_to_coord(dist_val),
-                ]
-                # 1) find out any vertices touching events between the current
-                # position to the base/top
-                max_dist = PolySlab._neighbor_vertices_crossing_detection(
-                    vertices_now, dist_val - dist_now
-                )
-
-                # vertices touching events captured, update bounds for sub-polyslab
-                if max_dist is not None:
-                    # max_dist doesn't have sign, so construct signed offset distance
-                    offset_distance = max_dist * dist_val / abs(dist_val)
-                    slab_bounds[1] = self._dilation_value_at_reference_to_coord(
-                        dist_now + offset_distance
-                    )
-
-                # 2) construct sub-polyslab
-                slab_bounds.sort()  # for reference_plane=top/bottom, bounds need to be ordered
-                # direction of marching
-                reference_plane = "bottom" if dist_val / self._tanq < 0 else "top"
-                sub_polyslab_dict.update(
-                    {
-                        "slab_bounds": tuple(slab_bounds),
-                        "vertices": vertices_now,
-                        "reference_plane": reference_plane,
-                    }
-                )
-                sub_polyslab_list.append(PolySlab.model_validate(sub_polyslab_dict))
-
-                # Now Step 3
-                if max_dist is None:
-                    break
-                dist_now += offset_distance
-                # new polygon vertices where collapsing vertices are removed but keep one
-                vertices_now = PolySlab._shift_vertices(vertices_now, offset_distance)[0]
-                vertices_now = PolySlab._remove_duplicate_vertices(vertices_now)
-                # all vertices collapse
-                if len(vertices_now) < 3:
-                    break
-                # polygon collapse into 1D
-                if self.make_shapely_polygon(vertices_now).buffer(0).area < fp_eps:
-                    break
-                vertices_now = PolySlab._orient(vertices_now)
-                num_division_count += 1
-
-        if num_division_count > _COMPLEX_POLYSLAB_DIVISIONS_WARN:
-            log.warning(
-                f"Too many self-intersecting events: the polyslab has been divided into "
-                f"{num_division_count} polyslabs; more than {_COMPLEX_POLYSLAB_DIVISIONS_WARN} may "
-                f"slow down the simulation."
-            )
-
-        return sub_polyslab_list
-
-    @property
-    def _dilation_length(self) -> list[float]:
-        """dilation length from reference plane to the top/bottom of the polyslab."""
-
-        # for "bottom", only needs to compute the offset length to the top
-        dist = [self._extrusion_length_to_offset_distance(self.finite_length_axis)]
-        # reverse the dilation value if the reference plane is on the top
-        if self.reference_plane == "top":
-            dist = [-dist[0]]
-        # for middle, both directions
-        elif self.reference_plane == "middle":
-            dist = [dist[0] / 2, -dist[0] / 2]
-        return dist
-
-    def _dilation_value_at_reference_to_coord(self, dilation: float) -> float:
-        """Compute the coordinate based on the dilation value to the reference plane."""
-
-        z_coord = -dilation / self._tanq + self.slab_bounds[0]
-        if self.reference_plane == "middle":
-            return z_coord + self.finite_length_axis / 2
-        if self.reference_plane == "top":
-            return z_coord + self.finite_length_axis
-        # bottom case
-        return z_coord
-
-    def intersections_tilted_plane(
-        self,
-        normal: Coordinate,
-        origin: Coordinate,
-        to_2D: MatrixReal4x4,
-        cleanup: bool = True,
-        quad_segs: int | None = None,
-        section_tolerance_2d: bool = False,
-    ) -> list[Shapely]:
-        """Return a list of shapely geometries at the plane specified by normal and origin.
-
-        Parameters
-        ----------
-        normal : Coordinate
-            Vector defining the normal direction to the plane.
-        origin : Coordinate
-            Vector defining the plane origin.
-        to_2D : MatrixReal4x4
-            Transformation matrix to apply to resulting shapes.
-        cleanup : bool = True
-            If True, removes extremely small features from each polygon's boundary.
-        quad_segs : Optional[int] = None
-            Number of segments used to discretize circular shapes. Not used for PolySlab.
-        section_tolerance_2d : bool = False
-            See :meth:`tidy3d.components.geometry.base.Geometry.intersections_tilted_plane`.
-
-        Returns
-        -------
-        list[shapely.geometry.base.BaseGeometry]
-            List of 2D shapes that intersect plane.
-            For more details refer to
-            `Shapely's Documentation <https://shapely.readthedocs.io/en/stable/project.html>`_.
-        """
+        fields = self.model_dump(exclude={TYPE_TAG_STR})
         return [
-            shapely.unary_union(
-                [
-                    base.Geometry.evaluate_inf_shape(shape)
-                    for polyslab in self.sub_polyslabs
-                    for shape in polyslab.intersections_tilted_plane(
-                        normal,
-                        origin,
-                        to_2D,
-                        cleanup=cleanup,
-                        quad_segs=quad_segs,
-                        section_tolerance_2d=section_tolerance_2d,
-                    )
-                ]
+            PolySlab.model_validate(
+                {
+                    **fields,
+                    "slab_bounds": part.slab_bounds,
+                    "vertices": part.vertices,
+                    "reference_plane": part.reference_plane,
+                    "dilation": part.dilation,
+                }
             )
+            for part in self._core.geometry_group.data.geometries
         ]

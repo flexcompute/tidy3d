@@ -6,20 +6,20 @@ from abc import ABC, abstractmethod
 from typing import TYPE_CHECKING, Any, Literal, Union
 
 import numpy as np
-from flexcompute.core._migration.em.eme.schema.validation_schema import (
+from flexcompute.core.validation import raise_first_error
+from flexcompute.em.eme.schema.validation_schema import (
     MAX_NUM_EME_CELLS as _MAX_NUM_EME_CELLS,
 )
-from flexcompute.core._migration.em.eme.schema.validation_schema import (
+from flexcompute.em.eme.schema.validation_schema import (
     MAX_NUM_MODES as _MAX_NUM_MODES,
 )
-from flexcompute.core._migration.em.eme.schema.validation_schema import (
+from flexcompute.em.eme.schema.validation_schema import (
     GridDomainInput,
 )
-from flexcompute.core._migration.em.eme.validation import (
+from flexcompute.em.eme.validation import (
     validate,
     validate_group_index_step,
 )
-from flexcompute.core.validation import raise_first_error
 from pydantic import Field, PositiveInt, field_validator
 
 from tidy3d.components.base import Tidy3dBaseModel
@@ -89,8 +89,7 @@ class EMEModeSpec(ModeSpec):
         - Includes an ``interp_spec`` field for frequency interpolation of modes,
           which can significantly reduce cost for broadband simulations.
         - Includes an ``increasing_mode_tolerance`` field for EME-only filtering of
-          weakly increasing modes. The default treats roundoff-level negative
-          imaginary effective indices as numerical noise.
+          increasing modes; by default no modes are filtered.
         - Does not support ``group_index_step`` because EME propagation neither uses
           nor stores group-index or dispersion data.
     """
@@ -161,13 +160,16 @@ class EMEModeSpec(ModeSpec):
     )
 
     increasing_mode_tolerance: float = Field(
-        default=1e-12,
+        default=inf,
         title="Increasing-mode filter tolerance",
         description="Unitless tolerance on ``-Im(n_eff)`` when filtering increasing modes "
         "from the EME propagation basis. A mode is dropped only if "
-        "``Im(n_eff) < -increasing_mode_tolerance``. Set a small positive value such as "
-        "``1e-6`` to keep weakly increasing modes caused by numerical noise; set it to "
-        "``0.0`` to apply the strict sign test.",
+        "``Im(n_eff) < -increasing_mode_tolerance``. The default, ``inf``, keeps every mode, "
+        "since the mode solver orients each mode forward: its power flows along the "
+        "propagation direction or, if it carries none, it decays along it. A guided mode whose "
+        "fields reach the PML can still have a slightly negative ``Im(n_eff)``; EME warns when "
+        "such a mode gains noticeable power over its cell, and raises an error when it grows "
+        "too much to propagate. Set ``0.0`` to drop every mode with negative ``Im(n_eff)``.",
         ge=0.0,
     )
 
@@ -186,7 +188,7 @@ class EMEModeSpec(ModeSpec):
     def _validate_group_index_step(cls, val: Any) -> Any:
         """Reject group-index work that EME cannot consume or return."""
         # The rule reads the raw value before parsing, so the spec only carries it.
-        from flexcompute.core._migration.em.eme.schema.grid import (
+        from flexcompute.em.eme.schema.grid import (
             EMEModeSpec as EMEModeSpecSchema,
         )
 

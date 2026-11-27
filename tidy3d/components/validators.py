@@ -3,30 +3,40 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from functools import cache
 from typing import TYPE_CHECKING, Any, TypeVar
 
 import numpy as np
-from flexcompute.core._migration.em.scene.validation import (
-    named_object_description as named_obj_descr,
+from flexcompute.core.validation import raise_first_error
+from flexcompute.em.data.validation import validate_monitor_fields_present
+from flexcompute.em.geometry.validation import validate_size_planar
+from flexcompute.em.monitor.validation import MIN_FREQUENCY
+from flexcompute.em.monitor.validation import (
+    validate_colocated_integration as colocated_integration_rule,
 )
-from flexcompute.core._migration.em.scene.validation import objects_outside_simulation
+from flexcompute.em.monitor.validation import (
+    validate_freqs_min as freqs_min_rule,
+)
+from flexcompute.em.monitor.validation import (
+    validate_freqs_not_empty as freqs_not_empty_rule,
+)
 from numpy.typing import NDArray
 from pydantic import field_validator, model_validator
 
 from tidy3d._runtime import always_validate
+from tidy3d.em.translate.components import _present
 from tidy3d.exceptions import SetupError, ValidationError
 from tidy3d.log import log
 
 from .autograd.utils import get_static, hasbox
 from .data.registry import DATA_ARRAY_MAP
-from .geometry.base import Box
 
 if TYPE_CHECKING:
     from collections.abc import Callable
 
+    from flexcompute.em.monitor.schema import FieldMonitor as FieldMonitorSchema
     from pydantic import FieldValidationInfo
 
-    from tidy3d.components.base_sim.simulation import AbstractSimulation
     from tidy3d.components.data.monitor_data import AbstractFieldData
     from tidy3d.components.types import FreqArray
     from tidy3d.plugins.smatrix import AbstractComponentModeler
@@ -50,16 +60,31 @@ T = TypeVar("T")
     name for multiple validators, or earlier validators may be overwritten.
 
     For the ``Medium`` and ``Simulation`` class families, prefer explicit orchestration of
-    cross-field checks in ``_run_after_validators()`` (with a short docstring) and call validator
-    factories via ``call_wrapped_validator(...)`` to keep ordering explicit.
+    cross-field checks in ``_run_after_validators()`` (with a short docstring).
 
     For more details: `Pydantic validators <https://docs.pydantic.dev/latest/concepts/validators/>`_
 """
 
-# Lowest frequency supported (Hz)
-MIN_FREQUENCY = 1e5
-
 FloatArray = Sequence[float] | NDArray
+
+
+@cache
+def _empty_field_monitor_schema() -> FieldMonitorSchema:
+    """An empty core field-monitor schema, built once for the thin checks below to copy."""
+    from flexcompute.em.monitor.schema import FieldMonitor as FieldMonitorSchema
+
+    return FieldMonitorSchema.model_construct()
+
+
+def _field_monitor_schema(**fields: Any) -> FieldMonitorSchema:
+    """A core field-monitor schema holding ``fields``, for a thin check to pass to its rule.
+
+    Copying an empty instance is about ten times faster than ``model_construct``, which builds
+    the default sub-models on every call. The copy gets its own cache.
+    """
+    schema = _empty_field_monitor_schema().model_copy(update=fields)
+    schema._cached_properties = {}
+    return schema
 
 
 def wrapped_angle_distance(angle: float, target: float, period: float) -> float:
@@ -91,13 +116,6 @@ def points_outside_bounds(
     return outside_lower | outside_upper
 
 
-def call_wrapped_validator(
-    factory: Callable[..., Any], instance: Any, *args: Any, **kwargs: Any
-) -> Any:
-    """Call the wrapped pydantic validator produced by a factory."""
-    return factory(*args, **kwargs).wrapped(instance)
-
-
 def assert_line() -> Callable[[type, tuple[float, ...]], tuple[float, ...]]:
     """makes sure a field's ``size`` attribute has exactly 2 zeros"""
 
@@ -119,8 +137,15 @@ def assert_plane() -> Callable[[type, tuple[float, ...]], tuple[float, ...]]:
     @classmethod
     def is_plane(cls: type, val: tuple[float, ...]) -> tuple[float, ...]:
         """Raise validation error if not planar."""
-        if val.count(0.0) != 1:
-            raise ValidationError(f"'{cls.__name__}' object must be planar, given size={val}")
+        # Thin check kept on the classes that stay off the construction path. The mode monitors,
+        # which the microwave mode monitors extend, the beam profiles and the FlexRF ports keep it
+        # for ``no moved schema``. The mode-structure monitor, the mode-plane analyzer and the
+        # axis-aligned current spec keep it for ``performance``: it is their only rule, and
+        # translating them on every construction would make them slower to build. The rule
+        # reads only ``type`` and ``size``, which a field-monitor schema carries, so the ``type``
+        # tag names the checked class.
+        monitor = _field_monitor_schema(type=cls.__name__, size=val)
+        raise_first_error(validate_size_planar(monitor), ValidationError)
         return val
 
     return is_plane
@@ -175,139 +200,6 @@ def validate_name_str() -> Callable[[type, str | None], str | None]:
     return field_has_unique_names
 
 
-def validate_unique(
-    *field_names: str,
-) -> Callable[[type, Sequence[Any], FieldValidationInfo], Sequence[Any]]:
-    """Make sure the given field has unique entries."""
-
-    @field_validator(*field_names)
-    @classmethod
-    def field_has_unique_entries(
-        cls: type, val: Sequence[Any], info: FieldValidationInfo
-    ) -> Sequence[Any]:
-        """Check if the field has unique entries."""
-        if len(set(val)) != len(val):
-            raise SetupError(f"Entries of '{info.field_name}' must be unique.")
-        return val
-
-    return field_has_unique_entries
-
-
-def validate_field_projection_monitors_2d(
-    monitors: Sequence[Any] | None,
-    sim_size: tuple[float, float, float],
-    raise_error: Callable[[str, int], None] | None = None,
-) -> None:
-    """Validate lower-dimensional field projection monitor settings."""
-
-    if not monitors:
-        return
-
-    non_zero_dims = sum(1 for size in sim_size if size != 0)
-    if non_zero_dims == 3:
-        return
-
-    from .monitor import (
-        AbstractFieldProjectionMonitor,
-        FieldProjectionAngleMonitor,
-        FieldProjectionCartesianMonitor,
-        FieldProjectionKSpaceMonitor,
-    )
-
-    if sim_size[0] == 0:
-        plane = "y-z"
-    elif sim_size[1] == 0:
-        plane = "x-z"
-    else:
-        plane = "x-y"
-
-    for monitor_ind, monitor in enumerate(monitors):
-        if not isinstance(monitor, AbstractFieldProjectionMonitor):
-            continue
-
-        if non_zero_dims == 1:
-            message = f"Monitor '{monitor.name}' is not supported in 1D simulations."
-            if raise_error is not None:
-                raise_error(message, monitor_ind)
-            raise SetupError(message)
-
-        if not monitor.far_field_approx:
-            message = (
-                f"Exact far-field projection for 2D simulations is not yet available for Monitor '{monitor.name}'. "
-                "Currently, only 'far_field_approx = True' is supported."
-            )
-            if raise_error is not None:
-                raise_error(message, monitor_ind)
-            raise SetupError(message)
-
-        if isinstance(monitor, FieldProjectionAngleMonitor):
-            config = {
-                "y-z": {"valid_value": [np.pi / 2, 3 * np.pi / 2], "coord": "phi"},
-                "x-z": {"valid_value": [0, np.pi], "coord": "phi"},
-                "x-y": {"valid_value": [np.pi / 2], "coord": "theta"},
-            }[plane]
-
-            coord = getattr(monitor, config["coord"])
-            if not all(value in config["valid_value"] for value in coord):
-                replacements = {
-                    np.pi: "np.pi",
-                    np.pi / 2: "np.pi/2",
-                    3 * np.pi / 2: "3*np.pi/2",
-                    0: "0",
-                }
-                valid_values_str = ", ".join(replacements.get(val) for val in config["valid_value"])
-                message = (
-                    f"For a 2D simulation in the {plane} plane, the observation "
-                    f"angle '{config['coord']}' of monitor "
-                    f"'{monitor.name}' should be set to "
-                    f"'{valid_values_str}'"
-                )
-                if raise_error is not None:
-                    raise_error(message, monitor_ind)
-                raise SetupError(message)
-
-            continue
-
-        if isinstance(monitor, FieldProjectionCartesianMonitor):
-            config = {
-                "y-z": {"valid_proj_axes": [1, 2], "coord": ["x", "x"]},
-                "x-z": {"valid_proj_axes": [0, 2], "coord": ["x", "y"]},
-                "x-y": {"valid_proj_axes": [0, 1], "coord": ["y", "y"]},
-            }[plane]
-        elif isinstance(monitor, FieldProjectionKSpaceMonitor):
-            config = {
-                "y-z": {"valid_proj_axes": [1, 2], "coord": ["ux", "ux"]},
-                "x-z": {"valid_proj_axes": [0, 2], "coord": ["ux", "uy"]},
-                "x-y": {"valid_proj_axes": [0, 1], "coord": ["uy", "uy"]},
-            }[plane]
-        else:
-            continue
-
-        valid_proj_axes = config["valid_proj_axes"]
-        invalid_proj_axis = [i for i in range(3) if i not in valid_proj_axes]
-
-        if monitor.proj_axis in invalid_proj_axis:
-            message = (
-                f"For a 2D simulation in the {plane} plane, the 'proj_axis' of "
-                f"monitor '{monitor.name}' should be set to one of {valid_proj_axes}."
-            )
-            if raise_error is not None:
-                raise_error(message, monitor_ind)
-            raise SetupError(message)
-
-        for idx, axis in enumerate(valid_proj_axes):
-            coord = getattr(monitor, config["coord"][idx])
-            if monitor.proj_axis == axis and not all(value in [0] for value in coord):
-                message = (
-                    f"For a 2D simulation in the {plane} plane with "
-                    f"'proj_axis = {monitor.proj_axis}', '{config['coord'][idx]}' of monitor "
-                    f"'{monitor.name}' should be set to '[0]'."
-                )
-                if raise_error is not None:
-                    raise_error(message, monitor_ind)
-                raise SetupError(message)
-
-
 def assert_unique_names(
     *field_names: str,
 ) -> Callable[[type, Sequence[Any], FieldValidationInfo], Sequence[Any]]:
@@ -328,64 +220,18 @@ def assert_unique_names(
     return field_has_unique_names
 
 
-def assert_objects_in_sim_bounds(
-    field_name: str, error: bool = True, strict_inequality: bool = False
-) -> Callable[[AbstractSimulation], AbstractSimulation]:
-    """Makes sure all objects in field are at least partially inside of simulation bounds."""
-
-    @model_validator(mode="after")
-    def objects_in_sim_bounds(self: AbstractSimulation) -> AbstractSimulation:
-        """check for intersection of each structure with simulation bounds."""
-        val: Sequence[Any] = getattr(self, field_name)
-        sim_center = self.center
-        sim_size = self.size
-        sim_box = Box(size=sim_size, center=sim_center)
-
-        with log as consolidated_logger:
-            for position_index, geometric_object in objects_outside_simulation(
-                sim_box, val, strict_inequality=strict_inequality
-            ):
-                obj_descr = named_obj_descr(geometric_object, field_name, position_index)
-                message = f"{obj_descr} is outside of the simulation domain."
-                custom_loc = [field_name, position_index]
-                if error:
-                    self._raise_validation_error_at_loc(message, *custom_loc)
-                consolidated_logger.warning(message, custom_loc=custom_loc)
-
-        return self
-
-    return objects_in_sim_bounds
-
-
 def enforce_monitor_fields_present() -> Callable[[AbstractFieldData], AbstractFieldData]:
     """Make sure all of the fields in the monitor are present in the corresponding data."""
 
     @model_validator(mode="after")
     def _contains_fields(self: AbstractFieldData) -> AbstractFieldData:
         """Make sure the initially specified fields are here."""
-        for field_name in self.monitor.fields:
-            if getattr(self, field_name) is None:
-                self._raise_validation_error_at_loc(f"missing field {field_name}", field_name)
+        # Thin check kept for ``no moved schema``: field data has no moved schema and runs no
+        # construction path.
+        _present(self, validate_monitor_fields_present(self.monitor.fields, self.field_components))
         return self
 
     return _contains_fields
-
-
-def required_if_symmetry_present(field_name: str) -> Callable[[T], T]:
-    """Make a field required (not None) if any non-zero symmetry eigenvalue is present."""
-
-    @model_validator(mode="after")
-    def _make_required(self: T) -> T:
-        """Ensure val is not None if the symmetry is non-zero along any dimension."""
-        val = getattr(self, field_name)
-        symmetry = self.symmetry
-        if any(sym_val != 0 for sym_val in symmetry) and val is None:
-            self._raise_validation_error_at_loc(
-                f"'{field_name}' must be provided if symmetry present.", field_name
-            )
-        return self
-
-    return _make_required
 
 
 def warn_if_dataset_none(
@@ -434,79 +280,6 @@ def warn_backward_waist_distance(field_name: str) -> Callable[[T], T]:
     return _warn_backward_nonzero
 
 
-def assert_single_freq_in_range(field_name: str) -> Callable[[T], T]:
-    """Assert only one frequency supplied in source and it's in source time range."""
-
-    @model_validator(mode="after")
-    def _single_frequency_in_range(self: T) -> T:
-        """Assert only one frequency supplied and it's in source time range."""
-        val = getattr(self, field_name, None)
-        if val is None:
-            return self
-        source_time = self.source_time
-        fmin, fmax = source_time.frequency_range()
-        for name, scalar_field in val.field_components.items():
-            freqs = scalar_field.f
-            if len(freqs) != 1:
-                self._raise_validation_error_at_loc(
-                    f"'{field_name}.{name}' must have a single frequency, "
-                    f"contains {len(freqs)} frequencies.",
-                    field_name,
-                    name,
-                )
-            freq = float(freqs[0])
-            if (freq < fmin) or (freq > fmax):
-                self._raise_validation_error_at_loc(
-                    f"'{field_name}.{name}' contains frequency: {freq:.2e} Hz, which is outside "
-                    f"of the 'source_time' frequency range [{fmin:.2e}-{fmax:.2e}] Hz.",
-                    field_name,
-                    name,
-                )
-        return self
-
-    return _single_frequency_in_range
-
-
-def validate_parameter_perturbation(
-    field_name: str,
-    base_field_name: str,
-    allowed_complex: bool = True,
-) -> Callable[[type, Any, FieldValidationInfo], Any]:
-    """Assert perturbations have a valid shape and data type."""
-
-    @field_validator(field_name)
-    @classmethod
-    def _check_perturbed_val(cls: type, val: Any, info: FieldValidationInfo) -> Any:
-        """Assert perturbations have a valid shape and data type."""
-
-        if val is not None:
-            if base_field_name not in info.data:
-                return val
-
-            # get base values
-            base_values = info.data[base_field_name]
-
-            # check that shapes of base parameter and perturbations coincide
-            if np.shape(base_values) != np.shape(val):
-                raise SetupError(
-                    f"Shape of perturbations '{field_name}' ({np.shape(val)}) does not coincide"
-                    f" with shape of base parameter '{base_field_name}' ({np.shape(base_values)})."
-                )
-
-            for perturb_tuple in np.atleast_1d(val):
-                for perturb in np.atleast_1d(perturb_tuple):
-                    if perturb is not None:
-                        # check real/complex type
-                        if perturb.is_complex and not allowed_complex:
-                            raise SetupError(
-                                f"Perturbation of '{base_field_name}' cannot be complex."
-                            )
-
-        return val
-
-    return _check_perturbed_val
-
-
 def _assert_min_freq(freqs: FloatArray, msg_start: str) -> None:
     """Check if all ``freqs`` are above the minimum frequency."""
     if np.min(freqs) < MIN_FREQUENCY:
@@ -522,14 +295,26 @@ def validate_colocated_integration() -> Callable[[type, bool, FieldValidationInf
     @field_validator("use_colocated_integration")
     @classmethod
     def _check_colocated_integration(cls: type, val: bool, info: FieldValidationInfo) -> bool:
-        colocate = info.data.get("colocate", True)
-        if colocate and not val:
-            raise ValidationError(
-                "'use_colocated_integration' can only be set to 'False' when 'colocate' is 'False'."
-            )
+        """Allow ``use_colocated_integration=False`` only with ``colocate=False``."""
+        # Thin check kept for ``no moved schema`` on the monitors that stay off the construction
+        # path: the EME field monitor and the microwave mode monitors have no moved schema, so the
+        # mode monitors they extend stay off too. The rule reads only the two fields, which a
+        # field-monitor schema carries.
+        monitor = _field_monitor_schema(
+            colocate=info.data.get("colocate", True), use_colocated_integration=val
+        )
+        raise_first_error(colocated_integration_rule(monitor), ValidationError)
         return val
 
     return _check_colocated_integration
+
+
+# The two ``freqs`` factories are thin checks kept on the classes that stay off the construction
+# path. The mode monitors, which the microwave mode monitors extend, and the component modelers
+# keep them for ``no moved schema``. The point-field monitor and the medium-property monitors keep
+# them for ``performance``: translating a point cloud is too slow, and the medium-property
+# monitors would build slower for checks that are their only rules. The rules read only ``type``
+# and ``freqs``, which a field-monitor schema carries, so the ``type`` tag names the checked class.
 
 
 def validate_freqs_min() -> Callable[[type, FreqArray], FreqArray]:
@@ -539,7 +324,8 @@ def validate_freqs_min() -> Callable[[type, FreqArray], FreqArray]:
     @classmethod
     def freqs_lower_bound(cls: type, val: FreqArray) -> FreqArray:
         """Raise validation error if any of ``freqs`` is lower than ``MIN_FREQUENCY``."""
-        _assert_min_freq(val, msg_start=f"All of '{cls.__name__}.freqs'")
+        monitor = _field_monitor_schema(type=cls.__name__, freqs=val)
+        raise_first_error(freqs_min_rule(monitor), ValidationError)
         return val
 
     return freqs_lower_bound
@@ -552,8 +338,8 @@ def validate_freqs_not_empty() -> Callable[[type, FreqArray], FreqArray]:
     @classmethod
     def freqs_not_empty(cls: type, val: FreqArray) -> FreqArray:
         """Raise validation error if ``freqs`` is an empty Tuple."""
-        if len(val) == 0:
-            raise ValidationError(f"'{cls.__name__}.freqs' cannot be empty (size 0).")
+        monitor = _field_monitor_schema(type=cls.__name__, freqs=val)
+        raise_first_error(freqs_not_empty_rule(monitor), ValidationError)
         return val
 
     return freqs_not_empty

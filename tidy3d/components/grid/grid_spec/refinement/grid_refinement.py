@@ -11,12 +11,11 @@ from pydantic import (
 )
 
 from tidy3d.components.base import Tidy3dBaseModel
-from tidy3d.components.geometry.base import Box
-from tidy3d.components.grid.grid_spec.constants import DEFAULT_REFINEMENT_FACTOR
-from tidy3d.components.structure import MeshOverrideStructure
-from tidy3d.constants import MICROMETER, inf
+from tidy3d.constants import MICROMETER
+from tidy3d.em.translate.grid import at_core, core_arguments, core_schema
 
 if TYPE_CHECKING:
+    from tidy3d.components.structure import MeshOverrideStructure
     from tidy3d.components.types import Coordinate, CoordinateOptional
 
 
@@ -36,6 +35,8 @@ class GridRefinement(Tidy3dBaseModel):
     >>> grid_refine = GridRefinement(refinement_factor = 2, num_cells = 7)
 
     """
+
+    _core_schema = core_schema
 
     refinement_factor: PositiveFloat | None = Field(
         default=None,
@@ -59,34 +60,8 @@ class GridRefinement(Tidy3dBaseModel):
         "is the margin (``num_cells * dl`` per axis) by which the region's bounding box is grown.",
     )
 
-    @property
-    def _refinement_factor(self) -> PositiveFloat:
-        """Refinement factor applied internally."""
-        if self.refinement_factor is None and self.dl is None:
-            return DEFAULT_REFINEMENT_FACTOR
-        return self.refinement_factor
-
-    def _grid_size(self, grid_size_in_vacuum: float) -> float:
-        """Grid step size in the refinement region.
-
-        Parameters
-        ----------
-        grid_size_in_vacuum : float
-            Grid step size in vaccum.
-
-        Returns
-        -------
-        float
-            Grid step size in the refinement region.
-        """
-
-        dl = inf
-        if self._refinement_factor is not None:
-            dl = min(dl, grid_size_in_vacuum / self._refinement_factor)
-        if self.dl is not None:
-            dl = min(dl, self.dl)
-        return dl
-
+    @at_core
+    @core_arguments
     def override_structure(
         self,
         center: CoordinateOptional,
@@ -117,20 +92,9 @@ class GridRefinement(Tidy3dBaseModel):
             Unshadowed override structures for mesh refinement. Along an axis where refinement is
             not applied, the override geometry has size=inf and dl=None.
         """
-
-        dl = self._grid_size(grid_size_in_vacuum)
-        # override step size list
-        dl_list = [None if axis_c is None else dl for axis_c in center]
-        # override structure
-        center_geo = [0 if axis_c is None else axis_c for axis_c in center]
-        size_geo = [
-            inf if axis_c is None else axis_s + dl * self.num_cells
-            for axis_c, axis_s in zip(center, size)
-        ]
-        return MeshOverrideStructure(
-            geometry=Box(center=center_geo, size=size_geo),
-            dl=dl_list,
-            shadow=False,
+        return self._core_schema.override_structure(
+            center=center,
+            size=size,
+            grid_size_in_vacuum=grid_size_in_vacuum,
             drop_outside_sim=drop_outside_sim,
-            priority=-1,
         )

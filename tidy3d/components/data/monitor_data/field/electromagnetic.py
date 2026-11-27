@@ -47,6 +47,7 @@ class ElectromagneticFieldData(
     _tangential_dims = _grid_methods._tangential_dims
     _diff_area_at_yee_positions = _grid_methods._diff_area_at_yee_positions
     _clamp_grid_expanded_bounds = _grid_methods._clamp_grid_expanded_bounds
+    _plane_solver_field_bounds = _grid_methods._plane_solver_field_bounds
     _plane_grid_boundaries = _grid_methods._plane_grid_boundaries
     _plane_grid_centers = _grid_methods._plane_grid_centers
     _diff_area = _grid_methods._diff_area
@@ -63,6 +64,7 @@ class ElectromagneticFieldData(
     poynting = _metrics_methods.poynting
     _prepare_fields_for_flux = _metrics_methods._prepare_fields_for_flux
     package_flux_results = _metrics_methods.package_flux_results
+    _flux_fields_and_areas = _metrics_methods._flux_fields_and_areas
     _compute_complex_flux = _metrics_methods._compute_complex_flux
     complex_flux = _metrics_methods.complex_flux
     flux = _metrics_methods.flux
@@ -73,6 +75,7 @@ class ElectromagneticFieldData(
 
     # Algebra
     _prepare_fields_for_dot = _algebra_methods._prepare_fields_for_dot
+    _overlap_inputs = _algebra_methods._overlap_inputs
     dot = _algebra_methods.dot
     _fields_share_tangential_coords = _algebra_methods._fields_share_tangential_coords
     _tangential_fields_match_coords = _algebra_methods._tangential_fields_match_coords

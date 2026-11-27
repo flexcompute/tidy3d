@@ -10,12 +10,12 @@ from typing import TYPE_CHECKING, Any
 import autograd.numpy as anp
 import numpy as np
 from autograd.extend import Box as AutogradBox
-from flexcompute.core._migration.em.structure.validation import (
+from flexcompute.core.validation import raise_first_error
+from flexcompute.em.structure.validation import (
     validate_grid_override,
     validate_min_steps_per_size_finite,
     validate_unshadowed_not_enforced,
 )
-from flexcompute.core.validation import raise_first_error
 from pydantic import Field, PositiveFloat, field_validator, model_validator
 
 from tidy3d._runtime import always_validate
@@ -70,7 +70,7 @@ if TYPE_CHECKING:
     from os import PathLike
 
     import gdstk
-    from flexcompute.core._migration.em.derivatives import PointChunk
+    from flexcompute.em.derivatives import PointChunk
     from pydantic import NonNegativeFloat, NonNegativeInt
 
     from tidy3d import VisualizationSpec
@@ -285,22 +285,19 @@ class AbstractStructure(Tidy3dBaseModel):
     )
 
     @model_validator(mode="after")
-    @always_validate
     def _handle_background_mediums(self) -> Self:
-        """Handle background medium combinations, including deprecation."""
+        """Warn about the deprecated permittivity and check it agrees with the medium."""
 
         background_permittivity = self.background_permittivity
         background_medium = self.background_medium
 
-        # old case, only permittivity supplied, warn and set the Medium automatically
+        # old case, only permittivity supplied, warn; ``_background_medium`` resolves it
         if background_medium is None and background_permittivity is not None:
             log.warning(
                 "'Structure.background_permittivity' is deprecated, "
                 "set the 'Structure.background_medium' directly using a 'Medium'. "
-                "Handling automatically using the supplied relative permittivity."
-            )
-            object.__setattr__(
-                self, "background_medium", Medium(permittivity=background_permittivity)
+                "Handling automatically using the supplied relative permittivity.",
+                log_once=True,
             )
 
         # both present, just make sure they are consistent, error if not
@@ -315,6 +312,15 @@ class AbstractStructure(Tidy3dBaseModel):
         return self
 
     _name_validator = validate_name_str()
+
+    @cached_property
+    def _background_medium(self) -> StructureMediumType | None:
+        """Background medium; a medium with ``background_permittivity`` when only that is set."""
+        if self.background_medium is not None:
+            return self.background_medium
+        if self.background_permittivity is not None:
+            return Medium(permittivity=self.background_permittivity)
+        return None
 
     def _priority(self, priority_mode: PriorityMode) -> int:
         """Priority of this structure. The priority value is set automatically based on `priority_modes,
@@ -647,8 +653,8 @@ class Structure(AbstractStructure):
 
         structure_medium = self._public_optical_medium
         background_public_medium = (
-            self._get_public_optical_medium(self.background_medium)
-            if self.background_medium is not None
+            self._get_public_optical_medium(self._background_medium)
+            if self._background_medium is not None
             else None
         )
         background_medium_pec = (
@@ -701,7 +707,7 @@ class Structure(AbstractStructure):
         per side and component over the material query points, and each chunk's
         ``PointChunk``, which names the monitors the shape kernel reads for it.
         """
-        from flexcompute.core._migration.em.derivatives import PointChunk, SideComponent
+        from flexcompute.em.derivatives import PointChunk, SideComponent
 
         from tidy3d.components.autograd import point_consumption
         from tidy3d.exceptions import AdjointError
@@ -1467,7 +1473,7 @@ class MeshOverrideStructure(AbstractStructure):
             if not isinstance(val, Box):
                 log.warning(
                     "Override structures should be 'Box' as of 'tidy3d' version 2.8. "
-                    f"Given type of '{type(val)}, using '{type(val)}.bounding_box' instead."
+                    f"Given type '{type(val).__name__}', using its 'bounding_box' instead."
                 )
                 return val.bounding_box
         return val
@@ -1481,7 +1487,7 @@ class MeshOverrideStructure(AbstractStructure):
     def _min_steps_per_size_finite(cls, val: tuple) -> tuple:
         """Reject non-finite ``min_steps_per_size``: ``inf`` would imply a zero grid size
         (``bounding_box_size / inf``) and silently drive the mesher into a zero-step path."""
-        from flexcompute.core._migration.em.structure.schema import (
+        from flexcompute.em.structure.schema import (
             MeshOverrideStructure as MeshOverrideStructureSchema,
         )
 
@@ -1492,7 +1498,7 @@ class MeshOverrideStructure(AbstractStructure):
     @model_validator(mode="after")
     def _unshadowed_cannot_be_enforced(self) -> Self:
         """Unshadowed structure cannot be enforced."""
-        from flexcompute.core._migration.em.structure.schema import (
+        from flexcompute.em.structure.schema import (
             MeshOverrideStructure as MeshOverrideStructureSchema,
         )
 

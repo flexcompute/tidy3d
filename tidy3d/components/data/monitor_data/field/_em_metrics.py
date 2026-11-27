@@ -3,7 +3,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 import autograd.numpy as np
-from flexcompute.core._migration.em.numerical.raw import field_data as field_data_numerics
+from flexcompute.em.numerical.raw import field_data as field_data_numerics
 
 from tidy3d.components.base import cached_property
 from tidy3d.components.data.data_array import DataArray, FluxDataArray, FreqModeDataArray
@@ -120,18 +120,23 @@ def package_flux_results(self: ElectromagneticFieldData, flux_values: DataArray)
     return FluxDataArray(flux_values)
 
 
-def _compute_complex_flux(self: ElectromagneticFieldData) -> FluxDataArray | FreqModeDataArray:
-    """Compute complex flux."""
-
+def _flux_fields_and_areas(
+    self: ElectromagneticFieldData,
+) -> tuple[dict[str, DataArray], tuple[np.ndarray, np.ndarray]]:
+    """Tangential fields and matching area elements for flux integration."""
     if getattr(self.monitor, "use_colocated_integration", self.monitor.colocate):
         fields = self._colocated_tangential_fields
         dS = self._diff_area.to_numpy()
-        dS_numpy = (dS, dS)
-    else:
-        fields = self._tangential_fields
-        dS_EuHv, dS_EvHu, _, _ = self._diff_area_at_yee_positions(truncate_to_monitor_bounds=True)
-        dS_numpy = (dS_EuHv.to_numpy(), dS_EvHu.to_numpy())
+        return fields, (dS, dS)
+    fields = self._tangential_fields
+    dS_EuHv, dS_EvHu, _, _ = self._diff_area_at_yee_positions(truncate_to_monitor_bounds=True)
+    return fields, (dS_EuHv.to_numpy(), dS_EvHu.to_numpy())
 
+
+def _compute_complex_flux(self: ElectromagneticFieldData) -> FluxDataArray | FreqModeDataArray:
+    """Compute complex flux."""
+
+    fields, dS_numpy = self._flux_fields_and_areas()
     final_coords, prepped_fields = self._prepare_fields_for_flux(fields)
 
     u, v = self._tangential_dims

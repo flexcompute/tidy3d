@@ -81,12 +81,7 @@ def plot_absorbers(
     absorbers_to_plot = self._shifted_internal_absorbers if shifted else self.internal_absorbers
     for absorber in absorbers_to_plot:
         ax = absorber.plot(x=x, y=y, z=z, alpha=alpha, ax=ax, sim_bounds=bounds)
-    ax = Scene._set_plot_bounds(
-        bounds=self.simulation_bounds, ax=ax, x=x, y=y, z=z, hlim=hlim, vlim=vlim
-    )
-    # Add the default axis labels, tick labels, and title
-    ax = Box.add_ax_labels_and_title(ax=ax, x=x, y=y, z=z, plot_length_units=self.plot_length_units)
-    return ax
+    return self._set_plot_bounds_and_labels(ax=ax, x=x, y=y, z=z, hlim=hlim, vlim=vlim)
 
 
 @equal_aspect
@@ -441,12 +436,7 @@ def plot_pml(
     pml_boxes = self._make_pml_boxes(normal_axis=normal_axis)
     for pml_box in pml_boxes:
         pml_box.plot(x=x, y=y, z=z, ax=ax, **plot_params_pml.to_kwargs())
-    ax = Scene._set_plot_bounds(
-        bounds=self.simulation_bounds, ax=ax, x=x, y=y, z=z, hlim=hlim, vlim=vlim
-    )
-    # Add the default axis labels, tick labels, and title
-    ax = Box.add_ax_labels_and_title(ax=ax, x=x, y=y, z=z, plot_length_units=self.plot_length_units)
-    return ax
+    return self._set_plot_bounds_and_labels(ax=ax, x=x, y=y, z=z, hlim=hlim, vlim=vlim)
 
 
 @equal_aspect

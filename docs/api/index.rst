@@ -11,6 +11,7 @@ API |:computer:|
     structure_and_scene
     mediums
     material_library
+    charge_material_library
     boundary_conditions
     discretization/index
     sources

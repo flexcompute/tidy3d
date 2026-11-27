@@ -43,22 +43,7 @@ class EMEFieldDataBase(ElectromagneticFieldData):
         ``_discretize_inds_monitor`` when monitors extend past simulation
         boundaries.
         """
-        from tidy3d.components.mode.mode_solver import ModeSolver
-
-        if self.grid_expanded is None:
-            return None
-
-        normal_axis = self.propagation_axis
-        bounds = ModeSolver._compute_solver_field_bounds(
-            grid=self.grid_expanded,
-            plane=self.monitor,
-            normal_axis=normal_axis,
-            symmetry=self.symmetry,
-            symmetry_center=self.symmetry_center or (0.0, 0.0, 0.0),
-        )
-        return self._clamp_grid_expanded_bounds(
-            bounds, self.grid_expanded, normal_axis, self.monitor.colocate
-        )
+        return self._plane_solver_field_bounds(self.propagation_axis)
 
 
 class EMEModeSolverData(EMEFieldDataBase, EMEModeSolverDataset):

@@ -2,10 +2,9 @@
 
 from __future__ import annotations
 
-from flexcompute.core._migration.em.scene.validation import MAX_NUM_MEDIUMS
+from flexcompute.em.scene.validation import MAX_NUM_MEDIUMS
 
 from tidy3d.components.monitor import DiffractionMonitor, FieldMonitor, ModeMonitor
-from tidy3d.components.thin_lens import MAX_THIN_LENS_SETUP_WORK_UNITS
 from tidy3d.packaging import tidy3d_extras
 
 from .boundaries import normalize_boundaries_for_zero_dims
@@ -52,7 +51,6 @@ __all__ = [
     "MAX_NUM_MEDIUMS",
     "MAX_NUM_SOURCES",
     "MAX_SIMULATION_DATA_SIZE_GB",
-    "MAX_THIN_LENS_SETUP_WORK_UNITS",
     "MAX_TIME_MONITOR_STEPS",
     "MAX_TIME_STEPS",
     "MIN_GRIDS_PER_WVL",

@@ -429,6 +429,10 @@ Silicon (Crystalline) ("cSi")
 
    The default variant for crystalline silicon changed from ``'Green2008'`` to ``'Palik_LowLoss'``, which uses the fitted Palik model with small loss. Use ``'Green2008'`` explicitly to preserve pre-change results, including the 1.2 to 1.45 :math:`{\mu}m` overlap where both variants are valid. ``'Palik_LowLoss'`` is valid from 1.2 to 250 :math:`{\mu}m`. Use ``'Green2008'`` for pre-change results from 0.25 to 1.2 :math:`{\mu}m`. ``'Palik_Lossy'`` is also available from 0.1 to 1.4 :math:`{\mu}m` when the lossy Palik model is desired.
 
+.. note::
+
+   The charge part of ``'Si_MultiPhysics'`` has a constant band gap and constant densities of states. For charge simulations, use ``charge_material_library['cSi']`` from the `charge material library <charge_material_library.html>`_, which cites the sources of its parameters and also holds other semiconductors, insulators and metals.
+
 Examples:
 
 >>> medium = material_library['cSi']['Green2008']

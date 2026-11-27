@@ -38,6 +38,7 @@ from tidy3d.components.source.field import CustomFieldSource
 from tidy3d.components.source.time import CustomSourceTime
 from tidy3d.exceptions import (
     AdjointError,
+    Tidy3dError,
 )
 from tidy3d.log import log
 
@@ -219,13 +220,6 @@ def _volumetric_structures_with_provenance(self: Any) -> list[tuple[Structure, s
     return self._volumetric_structures_grid_with_provenance(self.grid)
 
 
-def _validate_scene(self: Any) -> Self:
-    _ = self.scene
-    # Kept here because the warning is logged once per session and reads the user's configuration.
-    self._warn_rf_license()
-    return self
-
-
 def _check_custom_medium_geometry_overlap(self: Any, sim_fields_keys: AutogradFieldMap) -> None:
     index_to_keys = defaultdict(list)
 
@@ -375,10 +369,15 @@ def get_refractive_indices(self: Any, freq: float) -> list[float]:
 
 @cached_property
 def n_max(self: Any) -> float:
-    """Maximum refractive index in the ``Simulation``."""
-    eps_max = max(abs(struct.medium.eps_model(self.freq_max)) for struct in self.all_structures)
-    n_max, _ = AbstractMedium.eps_complex_to_nk(eps_max)
-    return n_max
+    """Maximum refractive index in the ``Simulation`` at the largest source central frequency."""
+    if len(self.sources) == 0:
+        raise Tidy3dError(
+            "There are no sources present in the simulation. Please add sources before "
+            "querying for the maximum refractive index."
+        )
+    # same frequency as `wvl_mat_min`; the band edge can fall outside dispersive fits
+    freq_max = max(source.source_time._freq0 for source in self.sources)
+    return max(self.get_refractive_indices(freq_max))
 
 
 @property

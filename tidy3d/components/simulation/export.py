@@ -6,7 +6,7 @@ import pathlib
 from typing import TYPE_CHECKING, Any
 
 import autograd.numpy as np
-from flexcompute.core._migration.em.material.medium.comparison import optical_medium_key
+from flexcompute.em.material.medium.comparison import optical_medium_key
 
 from tidy3d.components.geometry.base import Geometry
 from tidy3d.components.medium import AbstractCustomMedium

@@ -16,6 +16,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 import numpy as np
+from flexcompute.em.numerical.raw import microwave as microwave_numerics
 
 from tidy3d.components.geometry.base import Geometry
 from tidy3d.constants import EPSILON_0
@@ -67,20 +68,7 @@ def mutual_inductance_colinear_wire_segments(l1: float, l2: float, d: float) -> 
     float
         The mutual inductance in Henrys."""
 
-    sum_all = l1 + l2 + d
-    sum_l1 = l1 + d
-    sum_l2 = l2 + d
-    M = (
-        1e-7
-        * (
-            sum_all * np.log(sum_all)
-            + d * np.log(d)
-            - sum_l1 * np.log(sum_l1)
-            - sum_l2 * np.log(sum_l2)
-        )
-        * 1e-6
-    )
-    return M
+    return microwave_numerics.mutual_inductance_colinear_wire_segments(l1, l2, d)
 
 
 def total_inductance_colinear_rectangular_wire_segments(

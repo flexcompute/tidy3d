@@ -579,6 +579,27 @@ class WorkspaceConfig(ConfigSection):
 class RunConfig(ConfigSection):
     """Default run configuration for web submissions."""
 
+    backend: Literal["cloud", "local"] = Field(
+        default="cloud",
+        title="Execution backend",
+        description="Internal usage only. Where 'web.run', 'Job.run' and 'Batch.run' execute "
+        "FDTD simulations. 'local' runs them on this machine with 'local_runner' and computes "
+        "adjoint gradients locally; creating a server task raises instead.",
+    )
+
+    local_runner: str | None = Field(
+        default=None,
+        title="Local runner",
+        description="Internal usage only. A 'module:function' that runs FDTD simulations when "
+        "'backend' is 'local', called as 'function(simulation, path)' and writing the data to "
+        "'path'. The data must carry the simulation it was given, which autograd reads back, "
+        "and the solver log, which loading reads. Simulations pass the checks a server "
+        "upload runs before they run. A function with a 'validate' attribute makes those "
+        "checks itself, in 'validate(simulation)' and when it runs; 'validate' is called "
+        "for every simulation of a batch before the batch runs. Other simulation types are "
+        "refused while 'backend' is 'local'.",
+    )
+
     solver_version: str | None = Field(
         default=None,
         title="Solver version",

@@ -19,13 +19,18 @@ if TYPE_CHECKING:
     from .types import NumberType
 
 
-def generate_validation_data(expr: Expression) -> dict[str, xr.Dataset]:
+def generate_validation_data(
+    expr: Expression, *, monitor_freqs: dict[str, FreqArray] | None = None
+) -> dict[str, xr.Dataset]:
     """Generate combined dummy simulation data for all metrics in the expression.
 
     Parameters
     ----------
     expr : Expression
         The expression containing metrics.
+    monitor_freqs : dict[str, FreqArray] | None = None
+        Frequency coordinates for the monitors used by the expression. If omitted,
+        each metric supplies its own coordinates.
 
     Returns
     -------
@@ -33,7 +38,15 @@ def generate_validation_data(expr: Expression) -> dict[str, xr.Dataset]:
         The combined validation data.
     """
     metrics = set(expr.filter(target_type=Metric))
-    combined_data = {k: v for metric in metrics for k, v in metric._validation_data.items()}
+    combined_data = {}
+    for metric in metrics:
+        if monitor_freqs is not None and isinstance(metric, ModeAmp):
+            metric = metric.updated_copy(f=monitor_freqs[metric.monitor_name])
+        for name, data in metric._validation_data.items():
+            if name in combined_data:
+                combined_data[name] = combined_data[name].combine_first(data)
+            else:
+                combined_data[name] = data
     return combined_data
 
 

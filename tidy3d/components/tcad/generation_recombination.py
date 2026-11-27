@@ -12,186 +12,157 @@ from tidy3d.constants import PERCMCUBE, SECOND
 
 class FossumCarrierLifetime(Tidy3dBaseModel):
     """
-    Doping- and temperature-dependent SRH carrier lifetime.
+    Doping- and temperature-dependent Shockley-Read-Hall lifetime after Fossum and Lee.
 
     Notes
     -----
 
-        This model expresses the Shockley-Read-Hall carrier lifetime as a
-        function of absolute temperature :math:`T` and total ionized dopant
-        concentration :math:`N = N_D + N_A`:
+        The lifetime depends on the lattice temperature :math:`T` and the total doping
+        :math:`N = N_d + N_a`:
 
         .. math::
 
-            \\tau(N, T) = \\frac{\\tau_{300}\\,(T/300)^{\\alpha_T}}{A + B\\,(N/N_0) + C\\,(N/N_0)^{\\alpha}}
+            \\tau(N, T) = \\frac{\\tau_{300}\\,(T/300\\,\\text{K})^{\\alpha_T}}{A + B\\,(N/N_0) + C\\,(N/N_0)^{\\alpha}}
 
-        The model is physically meaningful only with :math:`A = 1`; a
-        warning is emitted if any other value is provided. The
-        :math:`B\\,(N/N_0)` term is the linear doping form introduced by
-        Fossum [1]_, which alone gives
-        :math:`\\tau \\propto 1/(1 + N/N_0)`. The
-        :math:`C\\,(N/N_0)^{\\alpha}` term adds a higher-order doping
-        contribution; typical exponents are :math:`\\alpha = 1`
-        (Fossum-shaped) or :math:`\\alpha = 2`, which reproduces the
-        Auger-like high-doping behaviour obtained by collapsing the
-        SRH + Auger parallel combination of Roulston et al. [2]_ into a
-        single denominator. The :math:`(T/300)^{\\alpha_T}` factor is the
-        empirical temperature scaling of Klaassen [3]_.
+        :math:`N` is the total doping, also where the medium sets incomplete ionization.
+        ``A=1``, ``B=1`` and ``C=0`` give the doping dependence :math:`1/(1 + N/N_0)` of
+        Fossum and Lee [1]_. With :math:`\\alpha = 2` the :math:`C` term gives the
+        :math:`1/N^2` decrease of the lifetime at high doping that Roulston et al. [2]_
+        describe, which includes Auger recombination. The temperature factor follows
+        Klaassen [3]_. A value of ``A`` other than 1 warns.
 
     Example
     -------
         >>> import tidy3d as td
-        >>> default_Si = td.FossumCarrierLifetime(
-        ...   tau_300=3.3e-6,
-        ...   alpha_T=-0.5,
-        ...   N0=7.1e15,
-        ...   A=1,
-        ...   B=0,
-        ...   C=1,
-        ...   alpha=1
+        >>> lifetime = td.FossumCarrierLifetime(
+        ...     tau_300=3.3e-6, alpha_T=-0.5, N0=7.1e15, A=1, B=0, C=1, alpha=1
         ... )
 
     References
     ----------
 
-        .. [1] Fossum, J. G., and D. S. Lee. "A physical model for the
-               dependence of carrier lifetime on doping density in
-               nondegenerate silicon." Solid-State Electronics 25.8 (1982):
-               741-747.
+        .. [1] J. G. Fossum and D. S. Lee, "A physical model for the dependence of carrier
+               lifetime on doping density in nondegenerate silicon," Solid-State Electronics
+               25(8), 741-747 (1982). DOI: 10.1016/0038-1101(82)90203-9.
 
-        .. [2] Roulston, D. J., N. D. Arora, and S. G. Chamberlain.
-               "Modeling and measurement of minority-carrier lifetime versus
-               doping in diffused layers of n+-p silicon diodes." IEEE
-               Transactions on Electron Devices ED-29.2 (1982): 284-291.
+        .. [2] D. J. Roulston, N. D. Arora, and S. G. Chamberlain, "Modeling and measurement
+               of minority-carrier lifetime versus doping in diffused layers of n+-p silicon
+               diodes," IEEE Transactions on Electron Devices 29(2), 284-291 (1982).
+               DOI: 10.1109/T-ED.1982.20697.
 
-        .. [3] Klaassen, D. B. M. "A unified mobility model for device
-               simulation - II. Temperature dependence of carrier mobility
-               and lifetime." Solid-State Electronics 35.7 (1992): 961-967.
+        .. [3] D. B. M. Klaassen, "A unified mobility model for device simulation. II.
+               Temperature dependence of carrier mobility and lifetime," Solid-State
+               Electronics 35(7), 961-967 (1992). DOI: 10.1016/0038-1101(92)90326-8.
 
     """
 
     tau_300: PositiveFloat = Field(
-        title="Tau at 300K",
-        description="Carrier lifetime at 300K",
+        title="Lifetime at 300 K",
+        description="Lifetime :math:`\\tau_{300}` at 300 K.",
         json_schema_extra={"units": SECOND},
     )
 
     alpha_T: float = Field(
-        title="Exponent for thermal dependence",
-        description="Exponent for thermal dependence",
+        title="Temperature exponent",
+        description="Exponent :math:`\\alpha_T` of the temperature factor.",
     )
 
     N0: PositiveFloat = Field(
-        title="Reference concentration",
-        description="Reference concentration",
+        title="Reference doping",
+        description="Reference doping :math:`N_0`.",
         json_schema_extra={"units": PERCMCUBE},
     )
 
     A: float = Field(
         title="Constant A",
-        description="Constant A",
+        description="Constant term :math:`A` of the denominator. Values other than 1 warn.",
     )
 
     B: float = Field(
         title="Constant B",
-        description="Constant B",
+        description="Coefficient :math:`B` of the linear doping term.",
     )
 
     C: float = Field(
         title="Constant C",
-        description="Constant C",
+        description="Coefficient :math:`C` of the power-law doping term.",
     )
 
     alpha: float = Field(
         title="Exponent constant",
-        description="Exponent constant",
+        description="Exponent :math:`\\alpha` of the power-law doping term.",
     )
 
 
 class PalankovskiQuayApproxCarrierLifetime(Tidy3dBaseModel):
     """
-    Doping- and temperature-dependent SRH carrier lifetime, Palankovski–Quay
-    empirical (Scharfetter-style) approximation.
+    Doping- and temperature-dependent Shockley-Read-Hall lifetime after Palankovski and Quay.
 
     Notes
     -----
 
-        This model expresses the Shockley-Read-Hall carrier lifetime as a
-        function of absolute temperature :math:`T` and total ionized dopant
-        concentration :math:`N = N_D + N_A`:
+        The lifetime depends on the lattice temperature :math:`T` and the total doping
+        :math:`N = N_d + N_a`:
 
         .. math::
 
-            \\tau(N, T) = \\tau_{max}\\, \\left(\\frac{N}{N_{ref}}\\right)^{-\\gamma}\\, \\left(\\frac{300}{T}\\right)^{-\\alpha_T}
+            \\tau(N, T) = \\tau_{max} \\left(\\frac{\\max(N, N_{ref})}{N_{ref}}\\right)^{-\\gamma}
+            \\left(\\frac{T}{300\\,\\text{K}}\\right)^{\\alpha_T}
 
-        This is the empirical Scharfetter-style form (Palankovski & Quay
-        [1]_, eqs. 3.157/3.158) combined with the temperature factor of
-        eqs. 3.160/3.161. The book fixes the temperature exponent at
-        :math:`(300/T)^{3/2}` (i.e. :math:`\\alpha_T = -3/2`); the parameter
-        is exposed here so users can override it. Material-specific values
-        for :math:`\\tau_{max}`, :math:`N_{ref}`, and :math:`\\gamma` are
-        tabulated for Si, SiGe, GaAs, InGaAs, and InAlAs in Table 3.38 of
-        the reference.
+        Up to :math:`N_{ref}` the lifetime at 300 K is :math:`\\tau_{max}`. :math:`N` is the
+        total doping, also where the medium sets incomplete ionization. This is the doping
+        dependence of Eqs. (3.157) and (3.158) of Palankovski and Quay [1]_ with the
+        temperature factor of their Eqs. (3.160) and (3.161), which fix
+        :math:`\\alpha_T = -3/2`. Their Table 3.38 gives parameter values for Si, SiGe, GaAs,
+        InGaAs and InAlAs. The tunneling enhancement of their Eqs. (3.160) and (3.161) is not
+        part of this model. Trap-assisted tunneling is set with the ``field_enhancement`` of
+        :class:`ShockleyReedHallRecombination`.
 
-        The trap-assisted band-to-band tunneling enhancement
-        :math:`1/(1+r_\\nu)` and the surface-recombination term
-        :math:`s_\\nu/y` from the book's full physics-based form are not
-        included in this approximation.
-
-        For numerical stability — the unclamped form diverges as
-        :math:`N \\to 0`, which is unphysical (:math:`\\tau_{max}` is the
-        intrinsic-region upper bound) and would produce NaN in the SRH
-        Jacobian — the backend evaluator floors :math:`N` at :math:`N_{ref}`
-        before applying the doping factor. The formula above therefore
-        applies verbatim for :math:`N \\ge N_{ref}`; for :math:`N < N_{ref}`
-        the lifetime saturates at
-        :math:`\\tau_{max}\\,(300/T)^{-\\alpha_T}`.
+    Note
+    ----
+    The model is supported only by the accelerated solver.
 
     Example
     -------
+        Silicon electrons, from Table 3.38 of [1]_:
+
         >>> import tidy3d as td
-        >>> default_Si = td.PalankovskiQuayApproxCarrierLifetime(
-        ...   tau_max=1e-5,
-        ...   N_ref=1e16,
-        ...   gamma=1.0,
-        ...   alpha_T=-1.5,
+        >>> tau_n_si = td.PalankovskiQuayApproxCarrierLifetime(
+        ...     tau_max=1e-5, N_ref=1e16, gamma=1.0, alpha_T=-1.5
         ... )
 
     References
     ----------
 
-        .. [1] Palankovski, Vassil, and Rüdiger Quay. Analysis and
-               simulation of heterostructure devices. Springer Science &
-               Business Media, 2004.
+        .. [1] V. Palankovski and R. Quay, Analysis and Simulation of Heterostructure Devices,
+               Springer, Vienna (2004). DOI: 10.1007/978-3-7091-0560-3.
 
     """
 
     tau_max: PositiveFloat = Field(
         title="Reference lifetime",
-        description="Reference lifetime :math:`\\tau_{max}` from the "
-        "Palankovski-Quay empirical form (book Table 3.38).",
+        description="Lifetime :math:`\\tau_{max}` at 300 K and a total doping up to "
+        ":math:`N_{ref}`.",
         json_schema_extra={"units": SECOND},
     )
 
     N_ref: PositiveFloat = Field(
         title="Reference doping concentration",
-        description="Reference doping concentration :math:`N_{ref}` in the "
-        "Scharfetter doping-dependence factor.",
+        description="Reference doping :math:`N_{ref}`.",
         json_schema_extra={"units": PERCMCUBE},
     )
 
     gamma: float = Field(
         default=1.0,
         title="Doping exponent",
-        description="Dimensionless exponent :math:`\\gamma` of the doping-dependence factor.",
+        description="Exponent :math:`\\gamma` of the doping dependence.",
     )
 
     alpha_T: float = Field(
         default=-1.5,
         title="Temperature exponent",
-        description="Dimensionless temperature exponent :math:`\\alpha_T`. "
-        "The Palankovski-Quay model fixes this at :math:`-3/2`; users may "
-        "override it.",
+        description="Exponent :math:`\\alpha_T` of the temperature factor. The default is the "
+        "value of Palankovski and Quay.",
     )
 
 
@@ -200,171 +171,134 @@ CarrierLifetimeType = FossumCarrierLifetime | PalankovskiQuayApproxCarrierLifeti
 
 class AugerRecombination(Tidy3dBaseModel):
     """
-    Parameters for the Auger recombination model.
+    Auger recombination.
 
     Notes
     -----
 
-        The Auger recombination rate ``R_A`` is primarily defined by the electrons and holes Auger recombination
-        coefficients, :math:`C_n` and :math:`C_p`, respectively.
-
         .. math::
 
-            R_A = \\left( C_n n + C_p p \\right) \\left( np - n_0 p_0 \\right)
+            R_{Auger} = \\left( C_n n + C_p p \\right) \\left( n p - n_{i,\\mathrm{eff}}^2 \\right)
+
+        where :math:`n_{i,\\mathrm{eff}}` is the effective intrinsic density defined in
+        :class:`ShockleyReedHallRecombination`. The coefficients :math:`C_n` and :math:`C_p` do
+        not depend on temperature or doping.
 
     Example
     -------
+        Silicon values of Dziewior and Schmid [1]_:
+
         >>> import tidy3d as td
-        >>> default_Si = td.AugerRecombination(
-        ...   c_n=2.8e-31,
-        ...   c_p=9.9e-32,
-        ... )
+        >>> auger_si = td.AugerRecombination(c_n=2.8e-31, c_p=9.9e-32)
+
+    References
+    ----------
+
+        .. [1] J. Dziewior and W. Schmid, "Auger coefficients for highly doped and highly
+               excited silicon," Applied Physics Letters 31(5), 346-348 (1977).
+               DOI: 10.1063/1.89694.
     """
 
     c_n: PositiveFloat = Field(
         title="Constant for electrons",
-        description="Constant for electrons.",
+        description="Auger coefficient :math:`C_n` of electrons.",
         json_schema_extra={"units": "cm^6/s"},
     )
 
     c_p: PositiveFloat = Field(
         title="Constant for holes",
-        description="Constant for holes.",
+        description="Auger coefficient :math:`C_p` of holes.",
         json_schema_extra={"units": "cm^6/s"},
     )
 
 
 class RadiativeRecombination(Tidy3dBaseModel):
     """
-    Defines the parameters for the radiative recombination model.
+    Radiative recombination.
 
     Notes
     -----
 
-        This is a direct recombination model primarily defined by a radiative recombination coefficient :math:`R_{\\text{rad}}`.
-
         .. math::
 
-            R_{\\text{rad}} = C \\cdot n \\cdot p
+            R_{rad} = C \\left( n p - n_{i,\\mathrm{eff}}^2 \\right)
+
+        where :math:`C` is ``r_const`` and :math:`n_{i,\\mathrm{eff}}` is the effective
+        intrinsic density defined in :class:`ShockleyReedHallRecombination`. :math:`C` does not
+        depend on temperature or carrier density.
 
     Example
     -------
         >>> import tidy3d as td
-        >>> default_Si = td.RadiativeRecombination(
-        ...   r_const=1.6e-14
-        ... )
+        >>> radiative = td.RadiativeRecombination(r_const=1.6e-14)
     """
 
     r_const: float = Field(
         title="Radiation constant",
-        description="Radiation constant of the radiative recombination model.",
+        description="Radiative recombination coefficient :math:`C`.",
         json_schema_extra={"units": "cm^3/s"},
     )
 
 
 class HurkxTrapAssistedTunneling(Tidy3dBaseModel):
     """
-    Field enhancement of Shockley-Read-Hall recombination by trap-assisted tunneling.
+    Trap-assisted tunneling enhancement of Shockley-Read-Hall recombination after Hurkx et al.
 
     Notes
     -----
 
-        This is not an additional recombination mechanism but a field
-        enhancement of an existing Shockley-Read-Hall model. The process is
-        *elastic* band-to-trap tunneling: a carrier crosses the triangular
-        barrier tilted by the local electric field :math:`F` and is captured
-        by (or emitted from) the trap at unchanged energy. The field acts on
-        the trap-band matrix element, so emission and capture are enhanced
-        equally, detailed balance is preserved and the trap-level
-        concentrations :math:`n_1` and :math:`p_1` are unchanged. The
-        enhancement therefore enters only as a shortened effective lifetime
-        in the bulk,
+        As the ``field_enhancement`` of :class:`ShockleyReedHallRecombination`, the model
+        divides each lifetime by :math:`1 + \\Gamma_c`, for the carriers :math:`c = n, p`. As
+        the ``field_enhancement`` of :class:`SurfaceShockleyReedHallRecombination`, it
+        multiplies each surface recombination velocity by :math:`1 + \\Gamma_c`. The trap-level
+        densities :math:`n_1` and :math:`p_1` do not change, so the rate still vanishes in
+        equilibrium.
+
+        The enhancement factor is the field-effect function of Hurkx et al. [1]_
 
         .. math::
 
-            \\tau_c \\rightarrow \\frac{\\tau_c}{1 + \\Gamma_c},
+            \\Gamma_c = \\int_0^{\\Delta_c}
+                \\exp \\left[ w - \\frac{2}{3} \\frac{E_{0,c}}{|\\mathbf{E}|} w^{3/2} \\right] dw,
+            \\qquad
+            E_{0,c} = \\frac{\\sqrt{8 \\, m_{t,c} \\, m_0 \\, (k_B T)^3}}{q \\hbar},
 
-        and as an increased recombination velocity at a surface,
-
-        .. math::
-
-            S_c \\rightarrow S_c \\left( 1 + \\Gamma_c \\right),
-
-        for each carrier :math:`c = n, p`.
-
-        The enhancement factor is the Hurkx field-effect integral [1]_
+        where :math:`|\\mathbf{E}|` is the local electric field and :math:`T` the lattice
+        temperature. The upper limit, in units of :math:`k_B T` and zero if negative, is the
+        smaller of the energy between the trap level and the carrier's band edge and the energy
+        between that band edge and the carrier's quasi-Fermi level [1]_:
 
         .. math::
 
-            \\Gamma_c = \\int_0^{\\tilde{E}_{n,c}}
-                \\exp \\left[ w - \\frac{2}{3} \\frac{w^{3/2}}{\\tilde{E}_c} \\right] \\, dw
+            \\Delta_n = \\min \\left[ \\frac{E_c - E_T}{k_B T}, -\\eta_n \\right], \\qquad
+            \\Delta_p = \\min \\left[ \\frac{E_T - E_v}{k_B T}, -\\eta_p \\right].
 
-        in the reduced field :math:`\\tilde{E}_c = |F| / E_{0,c}`, with
-
-        .. math::
-
-            E_{0,c} = \\frac{\\sqrt{8 \\, m_{t,c} \\, m_0 \\, (k T)^3}}{q \\hbar}
-
-        and the Pauli-blocked upper limit, the shorter of the band-to-trap
-        barrier and the distance to the carrier's own quasi-Fermi level,
+        The reduced quasi-Fermi levels are :math:`\\eta_n = \\ln(n/N_c)` and
+        :math:`\\eta_p = \\ln(p/N_v)` with Boltzmann statistics, and
+        :math:`F_{1/2}^{-1}(n/N_c)` and :math:`F_{1/2}^{-1}(p/N_v)` with Fermi-Dirac statistics.
+        The trap level :math:`E_T` lies at the intrinsic level in the bulk and ``E_t`` above it
+        on a surface:
 
         .. math::
 
-            \\tilde{E}_{n,n} = \\min \\left[ \\frac{E_C - E_T}{kT},
-            -\\eta_n \\right], \\qquad
-            \\tilde{E}_{n,p} = \\min \\left[ \\frac{E_T - E_V}{kT},
-            -\\eta_p \\right],
+            E_c - E_T = \\frac{E_g - \\Delta E_g}{2} - \\frac{k_B T}{2} \\ln \\frac{N_v}{N_c} - E_t,
+            \\qquad
+            E_T - E_v = \\frac{E_g - \\Delta E_g}{2} + \\frac{k_B T}{2} \\ln \\frac{N_v}{N_c} + E_t,
 
-        floored at zero. The trap sits at the intrinsic level :math:`E_i`,
-        which is what the equal :math:`n_1 = p_1` convention of the
-        recombination model means, so the two barriers are
+        with :math:`E_t = 0` in the bulk.
 
-        .. math::
+        The tunneling masses :math:`m_{t,n}` and :math:`m_{t,p}` are single-carrier masses, not
+        the reduced mass of band-to-band tunneling. The defaults are the germanium conductivity
+        mass of electrons and light-hole mass [2]_. Hurkx et al. found :math:`0.25\\,m_0` for
+        silicon [1]_. A mass below :math:`10^{-3}\\,m_0` warns, since it usually means a value
+        given in kilograms.
 
-            E_C - E_T = \\frac{E_g}{2}
-            - \\frac{kT}{2} \\ln \\frac{N_V}{N_C} - E_t, \\qquad
-            E_T - E_V = \\frac{E_g}{2}
-            + \\frac{kT}{2} \\ln \\frac{N_V}{N_C} + E_t,
-
-        and they still sum to :math:`E_g`: asymmetric densities of state move
-        the trap within the gap, they do not change the gap. The quasi-Fermi
-        coordinates :math:`\\eta_n = F_{1/2}^{-1}(n/N_C)` and
-        :math:`\\eta_p = F_{1/2}^{-1}(p/N_V)` are exact under Fermi-Dirac
-        statistics and reduce to :math:`\\ln(n/N_C)` and
-        :math:`\\ln(p/N_V)` under Boltzmann. Tunneling into states already
-        occupied below the quasi-Fermi level is forbidden, so the enhancement
-        switches itself off in quasi-neutral regions and reaches its full
-        value only in depletion. That window also saturates
-        :math:`\\Gamma_c` at :math:`e^{\\tilde{E}_{n,c}} - 1`, a
-        band-structure limit rather than a fitted one, and one that differs
-        between the two carriers wherever :math:`N_C \\neq N_V`.
-
-        The tunneling effective masses :math:`m_{t,n}` and :math:`m_{t,p}`
-        are **single-carrier** masses, not the electron-hole *reduced* mass
-        that appears in band-to-band tunneling: band-to-trap tunneling
-        involves one carrier and one localized state, so only that carrier's
-        mass enters. The reduced mass built from the same germanium band
-        masses, :math:`(1/0.038 + 1/0.043)^{-1} = 0.0202 \\, m_0`, is a
-        band-to-band quantity and overestimates :math:`\\Gamma` here by more
-        than an order of magnitude.
-
-        The defaults are germanium values, :math:`m_{t,n} = 0.12 \\, m_0`
-        (L valley) and :math:`m_{t,p} = 0.043 \\, m_0` (light hole); a
-        defensible range for :math:`m_{t,n}` in germanium is
-        0.08 - 0.36 :math:`m_0`. These are material inputs, not fitting
-        parameters.
-
-        The formulation is local: the field is taken to be uniform over the
-        tunneling length :math:`L_t = \\Delta E / (q F)`, so it is least
-        reliable at sharp junction corners and heterointerfaces, where the
-        field varies appreciably over that distance.
-
-        On a surface, as in the bulk, the enhancement is included in both the
-        steady-state and the small-signal results.
+        A :class:`SurfaceShockleyReedHallRecombination` with a ``field_enhancement`` cannot
+        share its placement with a :class:`.VoltageBC` or a :class:`.CurrentBC`.
 
     Note
     ----
-    This model is supported only by the accelerated charge solver.
+    The model is supported only by the accelerated solver.
 
     Example
     -------
@@ -378,96 +312,107 @@ class HurkxTrapAssistedTunneling(Tidy3dBaseModel):
 
     References
     ----------
-        .. [1] Hurkx, G. A. M., D. B. M. Klaassen, and M. P. G. Knuvers. "A new
-               recombination model for device simulation including tunneling."
-               IEEE Transactions on Electron Devices 39.2 (1992): 331-338.
+        .. [1] G. A. M. Hurkx, D. B. M. Klaassen, and M. P. G. Knuvers, "A new recombination
+               model for device simulation including tunneling," IEEE Transactions on Electron
+               Devices 39(2), 331-338 (1992). DOI: 10.1109/16.121690.
+        .. [2] Ioffe Institute, "Band structure and carrier concentration of Germanium (Ge),"
+               NSM Archive, http://www.ioffe.ru/SVA/NSM/Semicond/Ge/bandstr.html.
     """
 
     m_t_n: PositiveFloat = Field(
         default=0.12,
         title="Electron tunneling effective mass",
-        description="Electron tunneling effective mass :math:`m_{t,n}` in units of the "
-        "free electron mass :math:`m_0`. This is the single-carrier tunneling mass, "
-        "not the electron-hole reduced mass used in band-to-band tunneling. The "
-        "default is the germanium L-valley value.",
+        description="Electron tunneling mass :math:`m_{t,n}` in units of the free electron "
+        "mass :math:`m_0`. The default is the conductivity mass of germanium electrons.",
         json_schema_extra={"units": "m_0"},
     )
 
     m_t_p: PositiveFloat = Field(
         default=0.043,
         title="Hole tunneling effective mass",
-        description="Hole tunneling effective mass :math:`m_{t,p}` in units of the "
-        "free electron mass :math:`m_0`. This is the single-carrier tunneling mass, "
-        "not the electron-hole reduced mass used in band-to-band tunneling. The "
-        "default is the germanium light-hole value.",
+        description="Hole tunneling mass :math:`m_{t,p}` in units of the free electron mass "
+        ":math:`m_0`. The default is the light-hole mass of germanium.",
         json_schema_extra={"units": "m_0"},
     )
 
 
 class ShockleyReedHallRecombination(Tidy3dBaseModel):
-    """Defines the parameters for the Shockley-Reed-Hall (SRH) recombination model.
+    """Shockley-Read-Hall recombination through traps at the intrinsic level.
 
     Notes
     -----
 
-        The recombination rate parameter from this model is defined from [1]_ as follows:
+        The rate of Shockley and Read [1]_ and Hall [2]_ is
 
         .. math::
 
-           R_{SRH} = \\frac{n p - n_0 p_0}{\\tau_p \\left(n + \\sqrt{n_0 p_0}\\right) + \\tau_n \\left(p + \\sqrt{n_0 p_0}\\right)}.
+           R_{SRH} = \\frac{n p - n_{i,\\mathrm{eff}}^2}{\\tau_p \\left(n + n_{i,\\mathrm{eff}}\\right) + \\tau_n \\left(p + n_{i,\\mathrm{eff}}\\right)}
 
-        Note that the electron and holes densities are defined within the :class:`SemiconductorMedium`. The electron
-        lifetime :math:`\\tau_n` and hole lifetimes :math:`\\tau_p` need to be defined.
+        with the effective intrinsic density
 
+        .. math::
 
-        .. [1] Schenk. A model for the field and temperature dependence of shockley-read-hall
-               lifetimes in silicon. Solid-State Electronics, 35:1585–1596, 1992.
+           n_{i,\\mathrm{eff}}^2 = \\gamma_n \\gamma_p N_c N_v \\exp\\left(-\\frac{E_g - \\Delta E_g}{k_B T}\\right),
+
+        which includes the band-gap narrowing :math:`\\Delta E_g` and, with Fermi-Dirac
+        statistics, the degeneracy factors :math:`\\gamma_n` and :math:`\\gamma_p`. Both factors
+        are 1 with Boltzmann statistics. The lifetimes :math:`\\tau_n` and :math:`\\tau_p` are
+        constants or :class:`FossumCarrierLifetime` or
+        :class:`PalankovskiQuayApproxCarrierLifetime` models. ``field_enhancement`` shortens
+        both lifetimes in high fields by trap-assisted tunneling.
+
+    Note
+    ----
+    ``PalankovskiQuayApproxCarrierLifetime`` lifetimes and ``field_enhancement`` are supported
+    only by the accelerated solver.
 
     Example
     -------
         >>> import tidy3d as td
-        >>> default_Si = td.ShockleyReedHallRecombination(
-        ...   tau_n=3.3e-6,
-        ...   tau_p=4e-6,
-        ... )
+        >>> srh = td.ShockleyReedHallRecombination(tau_n=3.3e-6, tau_p=4e-6)
 
-    Note
-    ----
-    Important considerations when using this model:
+    References
+    ----------
 
-    - This model represents mid-gap traps Shockley-Reed-Hall recombination.
+        .. [1] W. Shockley and W. T. Read, "Statistics of the recombinations of holes and
+               electrons," Physical Review 87(5), 835-842 (1952). DOI: 10.1103/PhysRev.87.835.
+
+        .. [2] R. N. Hall, "Electron-hole recombination in germanium," Physical Review 87(2),
+               387 (1952). DOI: 10.1103/PhysRev.87.387.
     """
 
     tau_n: PositiveFloat | CarrierLifetimeType = Field(
         title="Electron lifetime",
-        description="Electron lifetime",
+        description="Electron lifetime :math:`\\tau_n`, a constant or a lifetime model.",
         json_schema_extra={"units": SECOND},
     )
 
     tau_p: PositiveFloat | CarrierLifetimeType = Field(
         title="Hole lifetime",
-        description="Hole lifetime",
+        description="Hole lifetime :math:`\\tau_p`, a constant or a lifetime model.",
         json_schema_extra={"units": SECOND},
     )
 
     field_enhancement: HurkxTrapAssistedTunneling | None = Field(
         default=None,
         title="Trap-assisted tunneling field enhancement",
-        description="Optional :class:`HurkxTrapAssistedTunneling` model. When set, the "
-        "SRH lifetimes are field-enhanced by trap-assisted tunneling, "
-        ":math:`\\tau \\rightarrow \\tau / (1 + \\Gamma)`, with :math:`\\Gamma` "
-        "evaluated per carrier from the local electric field. Leaving it ``None`` gives "
-        "the unenhanced SRH rate. Requires the accelerated charge solver.",
+        description="Trap-assisted tunneling enhancement, which divides both lifetimes by "
+        ":math:`1 + \\Gamma`, with :math:`\\Gamma` evaluated per carrier from the local "
+        "electric field. ``None`` gives the unenhanced rate. It is supported only by the "
+        "accelerated solver.",
     )
 
 
 class DistributedGeneration(Tidy3dBaseModel):
-    """Class that allows to add a distributed generation model.
+    """Spatially varying generation rate.
 
     Notes
     -----
-    The generation rate will be interpolated to the simulation mesh during the setup phase.
-    In places where the generation rate is not defined, it will be filled with zeros.
+    The rate :math:`G` is added to both continuity equations. It is interpolated onto the mesh
+    and is zero outside the coordinates of ``rate``. ``rate`` must have more than one coordinate
+    along at least two axes. Along an axis with a single coordinate the rate is uniform. On the
+    accelerated solver several entries in a medium's ``R`` add up. The legacy solver uses only
+    the last one.
 
     Example
     -------
@@ -483,7 +428,7 @@ class DistributedGeneration(Tidy3dBaseModel):
 
     rate: SpatialDataArray = Field(
         title="Generation rate",
-        description="Spatially varying generation rate.",
+        description="Generation rate :math:`G`.",
         json_schema_extra={"units": "1/(cm^3 s)"},
     )
 
@@ -497,69 +442,69 @@ class DistributedGeneration(Tidy3dBaseModel):
 
 class HurkxDirectBandToBandTunneling(Tidy3dBaseModel):
     """
-    This class defines a direct band-to-band tunneling recombination model based on the Hurkx model.
+    Direct band-to-band tunneling after Hurkx et al.
 
     Notes
     -----
 
-    The model is described in [1]_.
-
-    The direct band-to-band tunneling recombination rate :math:`R^{\\text{BTBT}}` is primarily defined by the
-    material's bandgap energy :math:`E_g` and the electric field :math:`F`.
-
-    The default of :math:`A` is the silicon value of [2]_, where :math:`B` and :math:`F_0` of the paper
-    are :math:`A` and :math:`B` here. The default of :math:`B` (1.9e6 V/cm) differs from the silicon
-    value of [2]_ (1.9e7 V/cm).
-
     .. math::
 
-        R^{\\text{BTBT}} = A \\cdot \\frac{n \\cdot p - n_i^2}{(n + n_i) \\cdot (p + n_i)} \\cdot \\left( \\frac{|\\mathbf{E}|}{E_0} \\right)^{\\sigma} \\cdot \\exp \\left(-\\frac{B}{|\\mathbf{E}|} \\cdot \\left( \\frac{E_g}{E_{g, 300}} \\right)^{3/2} \\right)
+        R_{BTBT} = A \\, \\frac{n p - n_{i,\\mathrm{eff}}^2}{(n + n_{i,\\mathrm{eff}})(p + n_{i,\\mathrm{eff}})}
+        \\left( \\frac{|\\mathbf{E}|}{E_0} \\right)^{\\sigma}
+        \\exp \\left[ -\\frac{B}{|\\mathbf{E}|}
+        \\left( \\frac{E_g(T) - \\Delta E_g}{E_g(300\\,\\text{K})} \\right)^{3/2} \\right]
 
-    where :math:`A`, :math:`B`, :math:`E_0`, and :math:`\\sigma` are material-dependent parameters.
+    where :math:`|\\mathbf{E}|` is the local electric field, :math:`E_g(T)` the band gap at the
+    lattice temperature, :math:`\\Delta E_g` the band-gap narrowing, :math:`E_g(300\\,\\text{K})`
+    the band gap at 300 K without narrowing, and :math:`n_{i,\\mathrm{eff}}` the effective
+    intrinsic density defined in :class:`ShockleyReedHallRecombination`. The rate is negative,
+    that is generation, where :math:`n p < n_{i,\\mathrm{eff}}^2`.
+
+    This is Eq. (3.186) of Palankovski and Quay [1]_, after Hurkx et al. [2]_, whose :math:`B`
+    and :math:`F_0` are :math:`A` and :math:`B` here. The defaults are the values of [1]_,
+    p. 125. Its :math:`B = 1.9 \\times 10^{6}` V/cm is ten times smaller than the silicon value
+    :math:`1.9 \\times 10^{7}` V/cm of [2]_.
 
     Example
     -------
+    Silicon values of Hurkx et al. [2]_:
+
     >>> import tidy3d as td
-    >>> Si = td.HurkxDirectBandToBandTunneling(
-    ...   A=4e14,
-    ...   B=1.9e7,
-    ...   E_0=1,
-    ...   sigma=2.5
-    ... )
+    >>> btbt_si = td.HurkxDirectBandToBandTunneling(A=4e14, B=1.9e7, E_0=1, sigma=2.5)
 
     References
     ----------
-        .. [1] Palankovski, Vassil, and Rüdiger Quay. Analysis and simulation of heterostructure devices. Springer Science & Business Media, 2004.
-        .. [2] Hurkx, G. A. M., D. B. M. Klaassen, and M. P. G. Knuvers. "A new
-               recombination model for device simulation including tunneling."
-               IEEE Transactions on Electron Devices 39.2 (1992): 331-338.
+        .. [1] V. Palankovski and R. Quay, Analysis and Simulation of Heterostructure Devices,
+               Springer, Vienna (2004). DOI: 10.1007/978-3-7091-0560-3.
+        .. [2] G. A. M. Hurkx, D. B. M. Klaassen, and M. P. G. Knuvers, "A new recombination
+               model for device simulation including tunneling," IEEE Transactions on Electron
+               Devices 39(2), 331-338 (1992). DOI: 10.1109/16.121690.
     """
 
     A: PositiveFloat = Field(
         default=4e14,
         title="Parameter :math:`A`",
-        description="Parameter :math:`A` in the direct BTBT Hurkx model.",
+        description="Prefactor :math:`A`.",
         json_schema_extra={"units": "1/(cm^3 s)"},
     )
     B: float = Field(
         default=1.9e6,
         title="Parameter :math:`B`",
-        description="Parameter :math:`B` in the direct BTBT Hurkx model. The default differs "
-        "from the silicon value 1.9e7 V/cm of Hurkx et al. [2].",
+        description="Field parameter :math:`B`. The default is the value of Palankovski and "
+        "Quay, ten times smaller than the silicon value 1.9e7 V/cm of Hurkx et al.",
         json_schema_extra={"units": "V/cm"},
     )
     E_0: PositiveFloat = Field(
         default=1,
         title="Reference electric field :math:`E_0`",
-        description="Reference electric field :math:`E_0` in the direct BTBT Hurkx model.",
+        description="Reference field :math:`E_0`.",
         json_schema_extra={"units": "V/cm"},
     )
     sigma: float = Field(
         default=2.5,
         title="Exponent parameter",
-        description="Exponent :math:`\\sigma` in the direct BTBT Hurkx model. For direct "
-        "semiconductors :math:`\\sigma` is typically 2.0, while for indirect "
-        "semiconductors :math:`\\sigma` is typically 2.5.",
+        description="Field exponent :math:`\\sigma`. Palankovski and Quay use 2.5 for indirect "
+        "and 2 for direct semiconductors.",
     )
 
 
@@ -570,85 +515,105 @@ class SurfaceShockleyReedHallRecombination(Tidy3dBaseModel):
     Notes
     -----
 
-        Extended SRH form evaluated per unit area at a semiconductor interface:
+        The SRH rate [1]_ [2]_ of a single interface trap level, per unit area [3]_:
 
         .. math::
 
            R_s = \\frac{n p - n_{i,\\mathrm{eff}}^2}
                        {(n + n_1)/S_p + (p + p_1)/S_n}
 
-        with :math:`n_1 = n_{i,\\mathrm{eff}}\\,e^{(E_t - E_F^i)/kT}` and
-        :math:`p_1 = n_{i,\\mathrm{eff}}\\,e^{(E_F^i - E_t)/kT}`, where
-        ``E_t`` is the trap level relative to the intrinsic Fermi level
-        :math:`E_F^i`.  The default ``E_t = 0`` (mid-gap) is the
-        velocity-form shorthand used in most low-injection passivation
-        analyses, for which :math:`n_1 = p_1 = n_{i,\\mathrm{eff}}`.
+        with :math:`n_1 = n_{i,\\mathrm{eff}}\\,e^{(E_t - E_F^i)/k_B T}` and
+        :math:`p_1 = n_{i,\\mathrm{eff}}\\,e^{(E_F^i - E_t)/k_B T}`, where ``E_t`` is the trap
+        level relative to the intrinsic Fermi level :math:`E_F^i`. The default ``E_t = 0`` is a
+        mid-gap trap, for which :math:`n_1 = p_1 = n_{i,\\mathrm{eff}}`.
 
-        Conventions follow Altermatt 2011 (J. Comput. Electron. 10:314):
-        :math:`n_{i,\\mathrm{eff}}` is the bandgap-narrowing-corrected
-        effective intrinsic concentration, and the same value enters both the
-        numerator and the trap-level concentrations :math:`n_1, p_1`.
+        As in [4]_, the same :math:`n_{i,\\mathrm{eff}}`, the effective intrinsic density
+        defined in :class:`ShockleyReedHallRecombination`, enters the numerator and
+        :math:`n_1`, :math:`p_1`.
 
-        Typical surface recombination velocities for crystalline silicon:
+        Use this model in a :class:`.SurfaceRecombinationBC` on a free surface, a
+        semiconductor/insulator interface, a junction between regions of the same material, or
+        an ohmic contact. A heterojunction takes
+        :class:`HeterojunctionSurfaceShockleyReedHallRecombination` instead.
 
-        * ideal Al2O3 / SiNx passivation: ``S < 10`` cm/s
-        * thermal SiO2: ``S ~ 10 - 100`` cm/s
-        * bare Si surface (no passivation): ``S ~ 1e6`` cm/s
+        Typical values for crystalline silicon are listed below.
+
+        * Annealed Al2O3, SiNx or thermal SiO2 on undiffused silicon of about 1 ohm cm: about
+          1 to 10 cm/s, and below 1 cm/s for the best films [5]_ [6]_. These are effective
+          values that include the field effect of the charge in the film, so a ``Q_f`` for the
+          same film counts that charge twice.
+        * The same films before annealing, or oxides made at low temperature: about 10 to
+          1000 cm/s [5]_ [6]_.
+        * Bare silicon on a heavily doped n-type surface: about :math:`2 \\times 10^5` cm/s [7]_.
+        * Metal on a heavily doped n-type surface: about :math:`3 \\times 10^6` cm/s [7]_.
+
+    Note
+    ----
+    The model is supported only by the accelerated solver.
 
     Example
     -------
         >>> import tidy3d as td
-        >>> # Si/SiO2 interface, mid-gap traps (default), moderate passivation
+        >>> # Mid-gap traps (default)
         >>> sr = td.SurfaceShockleyReedHallRecombination(S_n=1e3, S_p=1e3)
-        >>> # Same interface with explicit near-mid-gap trap energy
+        >>> # Trap level 0.05 eV above the intrinsic Fermi level
         >>> sr = td.SurfaceShockleyReedHallRecombination(S_n=1e3, S_p=1e3, E_t=0.05)
 
     References
     ----------
-        .. [1] P. P. Altermatt, "Models for numerical device simulations of
-               crystalline silicon solar cells - a review," J. Comput. Electron.
-               10:314 (2011).
+        .. [1] W. Shockley and W. T. Read, "Statistics of the recombinations of holes and
+               electrons," Phys. Rev. 87(5), 835-842 (1952). DOI: 10.1103/PhysRev.87.835.
+        .. [2] R. N. Hall, "Electron-hole recombination in germanium," Phys. Rev. 87(2), 387
+               (1952). DOI: 10.1103/PhysRev.87.387.
+        .. [3] D. J. Fitzgerald and A. S. Grove, "Surface recombination in semiconductors,"
+               Surf. Sci. 9(2), 347-369 (1968). DOI: 10.1016/0039-6028(68)90182-9.
+        .. [4] P. P. Altermatt, "Models for numerical device simulations of crystalline
+               silicon solar cells: a review," J. Comput. Electron. 10(3), 314-330 (2011).
+               DOI: 10.1007/s10825-011-0367-6.
+        .. [5] R. S. Bonilla, B. Hoex, P. Hamer, and P. R. Wilshaw, "Dielectric surface
+               passivation for silicon solar cells: a review," Phys. Status Solidi A 214(7),
+               1700293 (2017). DOI: 10.1002/pssa.201700293.
+        .. [6] G. Dingemans and W. M. M. Kessels, "Status and prospects of Al2O3-based surface
+               passivation schemes for silicon solar cells," J. Vac. Sci. Technol. A 30(4),
+               040802 (2012). DOI: 10.1116/1.4728205.
+        .. [7] A. Cuevas, P. A. Basore, G. Giroult-Matlakowski, and C. Dubois, "Surface
+               recombination velocity of highly doped n-type silicon," J. Appl. Phys. 80(6),
+               3370-3375 (1996). DOI: 10.1063/1.363250.
     """
 
     S_n: NonNegativeFloat = Field(
         title="Electron surface recombination velocity",
-        description="Electron surface recombination velocity at the interface. "
-        "Zero corresponds to ideal passivation on the electron channel.",
+        description="Electron surface recombination velocity :math:`S_n`. Zero means no "
+        "electron capture.",
         json_schema_extra={"units": "cm/s"},
     )
     S_p: NonNegativeFloat = Field(
         title="Hole surface recombination velocity",
-        description="Hole surface recombination velocity at the interface. "
-        "Zero corresponds to ideal passivation on the hole channel.",
+        description="Hole surface recombination velocity :math:`S_p`. Zero means no hole capture.",
         json_schema_extra={"units": "cm/s"},
     )
     E_t: float = Field(
         default=0.0,
         title="Trap level relative to intrinsic Fermi",
-        description="Energy of the interface trap level relative to the "
-        "intrinsic Fermi level. ``0`` corresponds to mid-gap (the most common "
-        "case); positive values are above intrinsic. Must lie inside the "
-        "band gap for the recombination rate to be physical.",
+        description="Energy of the interface trap level relative to the intrinsic Fermi "
+        "level. ``0`` is mid-gap, and positive values lie above it. A value outside "
+        "-1.5 eV to 1.5 eV draws a warning.",
         json_schema_extra={"units": "eV"},
     )
     field_enhancement: HurkxTrapAssistedTunneling | None = Field(
         default=None,
         title="Trap-assisted tunneling field enhancement",
-        description="Optional :class:`HurkxTrapAssistedTunneling` model. When set, the "
-        "surface recombination velocities are field-enhanced by trap-assisted "
-        "tunneling, :math:`S \\rightarrow S (1 + \\Gamma)`, with :math:`\\Gamma` "
-        "evaluated per carrier from the local electric field. It does not apply on a "
-        "surface that also carries a :class:`VoltageBC`, "
-        "where the recombination velocities describe carrier exchange with the metal "
-        "rather than capture by a trap. Leaving it ``None`` gives the unenhanced "
-        "surface SRH rate. Requires the accelerated charge solver.",
+        description="Optional :class:`HurkxTrapAssistedTunneling` model, which multiplies "
+        "each surface recombination velocity by :math:`1 + \\Gamma`, with :math:`\\Gamma` "
+        "evaluated per carrier from the local electric field. It is not allowed on a "
+        "placement shared with a :class:`.VoltageBC` or :class:`.CurrentBC`.",
     )
 
 
 class HeterojunctionCaptureSide(Tidy3dBaseModel):
     """
-    One side of a heterojunction interface trap: the material it captures
-    carriers from, and the capture velocities from that side.
+    One side of a heterojunction interface trap, given by the structure or medium the trap
+    captures carriers from and the capture velocities from that side.
 
     Example
     -------
@@ -718,28 +683,27 @@ class HeterojunctionSurfaceShockleyReedHallRecombination(Tidy3dBaseModel):
         the side's own band edges, so the rate vanishes in equilibrium. Under
         Fermi-Dirac statistics they carry each side's degeneracy factor.
 
-        Each side captures at its own full velocities; a side with zero
-        velocities drops out, leaving one-sided SRH. With two identical
-        materials and equal velocities on both sides, the rate under Boltzmann
-        statistics is therefore twice that of
-        :class:`SurfaceShockleyReedHallRecombination` at the same velocities on a
-        same-material junction: one measured interface velocity ``S`` corresponds
-        to ``S / 2`` on each side. At a type-II (staggered) interface the trap
-        recombines electrons of one side with holes of the other.
+        Each side captures at its own full velocities. A side with zero velocities drops
+        out, which leaves one-sided SRH. For two identical materials with equal velocities
+        on both sides, the rate under Boltzmann statistics would be twice that of
+        :class:`SurfaceShockleyReedHallRecombination` at the same velocities, so one
+        measured interface velocity ``S`` corresponds to ``S / 2`` on each side. At a
+        type-II (staggered) interface the trap recombines electrons of one side with holes
+        of the other.
 
         Place the condition with a :class:`.StructureStructureInterface` or a
-        :class:`.MediumMediumInterface` whose two names are the ``sides``
-        names; their order does not matter. The two sides must be
-        :class:`.SemiconductorMedium` materials that differ in ``N_c``, ``N_v``,
-        ``E_g`` or ``electron_affinity``; doping alone does not make a
-        heterojunction. Free surfaces, semiconductor/insulator interfaces and
-        junctions between regions of the same material take
-        :class:`SurfaceShockleyReedHallRecombination` instead. The model has no
-        field enhancement and cannot share a placement with a :class:`VoltageBC`.
+        :class:`.MediumMediumInterface` whose two names are the ``sides`` names, in either
+        order. The two sides must be :class:`.SemiconductorMedium` materials that differ in
+        ``N_c``, ``N_v``, ``E_g`` or ``electron_affinity``. Doping alone does not make a
+        heterojunction. Free surfaces, semiconductor/insulator interfaces and junctions
+        between regions of the same material take
+        :class:`SurfaceShockleyReedHallRecombination` instead. The model has no field
+        enhancement and cannot share a placement with a :class:`.VoltageBC` or
+        :class:`.CurrentBC`.
 
     Note
     ----
-    This model is supported only by the accelerated charge solver.
+    The model is supported only by the accelerated solver.
 
     Example
     -------
@@ -757,7 +721,7 @@ class HeterojunctionSurfaceShockleyReedHallRecombination(Tidy3dBaseModel):
     ----------
         .. [1] H. J. Pauwels and G. Vanhoutte, "The influence of interface state
                and energy barriers on the efficiency of heterojunction solar
-               cells," J. Phys. D: Appl. Phys. 11, 649 (1978).
+               cells," J. Phys. D: Appl. Phys. 11(5), 649-667 (1978).
                DOI: 10.1088/0022-3727/11/5/009.
         .. [2] R. Stangl, C. Leendertz, and J. Haschke, "Numerical simulation of
                solar cells and solar cell characterization methods: the
@@ -770,8 +734,8 @@ class HeterojunctionSurfaceShockleyReedHallRecombination(Tidy3dBaseModel):
         default=0.0,
         title="Trap level relative to intrinsic Fermi",
         description="Energy of the interface trap level relative to the intrinsic "
-        "Fermi level of the side named by ``E_t_reference``. ``0`` corresponds to "
-        "mid-gap of that side; positive values are above it.",
+        "Fermi level of the side named by ``E_t_reference``. ``0`` is mid-gap of that side, "
+        "and positive values lie above it. A value outside -1.5 eV to 1.5 eV draws a warning.",
         json_schema_extra={"units": "eV"},
     )
     E_t_reference: str = Field(
@@ -794,90 +758,102 @@ SurfaceRecombinationModelType = (
 
 class SelberherrImpactIonization(Tidy3dBaseModel):
     """
-    This class defines the parameters for the Selberherr impact ionization model [1]_.
-    Three formulations are available, distinguished by the driving force
-    :math:`F_\\nu` for carrier :math:`\\nu`: ``"Selberherr"`` uses the
-    conduction-band-edge gradient :math:`\\|\\nabla E_c\\|`, ``"PQ"`` projects it
-    on the carrier-current direction,
-    :math:`\\nabla E_c\\cdot\\mathbf J_\\nu/\\|\\mathbf J_\\nu\\|` [2]_, and
-    ``"GradQuasiFermi"`` uses the quasi-Fermi-energy gradient
-    :math:`\\|\\nabla E_{F\\nu}\\|`. Every gradient is taken within a single
-    material, so a band offset across a heterojunction does not act as a
-    driving force.
+    Impact ionization with Chynoweth's law, after Selberherr.
 
     Notes
     -----
 
-        The impact ionization rate ``\\alpha_{\\nu}`` (for :math:`\\nu = p` (holes) and :math:`\\nu = n` (electrons)) is defined by:
+        The generation rate is [1]_ [2]_
 
         .. math::
 
-            \\alpha_{\\nu} = \\alpha_{\\nu}^\\infty \\cdot \\exp \\left( - \\left( \\frac{E_{\\nu}^{\\text{crit}}}{F_\\nu} \\right)^{\\beta_{\\nu}} \\right)
+            G_{II} = \\frac{\\alpha_n |\\mathbf{J}_n| + \\alpha_p |\\mathbf{J}_p|}{q}, \\qquad
+            \\alpha_\\nu = \\alpha_\\nu^\\infty \\exp \\left[ -\\left(
+            \\frac{E_\\nu^{crit}}{F_\\nu} \\right)^{\\beta_\\nu} \\right], \\quad \\nu = n, p,
 
-        where :math:`\\alpha_{\\nu}^\\infty`,
-        :math:`E_{\\nu}^{\\text{crit}}`, and :math:`\\beta_{\\nu}` are
-        material-dependent parameters and :math:`\\mathbf J_\\nu` is the carrier
-        current density. With ``"GradQuasiFermi"``, :math:`E_{F\\nu}` is
-        evaluated at a carrier density of at least
-        :math:`10^{8}\\,\\text{cm}^{-3}` and held constant below it: the
-        quasi-Fermi level of a fully depleted region is not resolvable there and
-        carries no ionization. This formulation is supported only by the
-        accelerated solver, in two or three dimensions.
+        where :math:`\\mathbf{J}_\\nu` is the current density of carrier :math:`\\nu`. The
+        parameters do not depend on temperature. ``formulation`` selects the driving force
+        :math:`F_\\nu`. ``"Selberherr"`` uses the conduction band edge gradient
+        :math:`|\\nabla E_c|/q` for both carriers. ``"PQ"``, the default, uses its projection on
+        the current direction of each carrier,
+        :math:`\\nabla E_c \\cdot \\mathbf{J}_\\nu / (q |\\mathbf{J}_\\nu|)`, as in Palankovski
+        and Quay [3]_. The coefficient is zero where the projection is negative.
+        ``"GradQuasiFermi"`` uses the quasi-Fermi level gradient :math:`|\\nabla E_{F\\nu}|/q`
+        of each carrier.
+
+        :math:`E_c` includes half the band-gap narrowing, so where the narrowing is uniform
+        :math:`\\nabla E_c / q` is the electric field. Gradients are taken within one material,
+        so a band offset at a heterojunction does not drive ionization.
+
+    Note
+    ----
+    ``"GradQuasiFermi"`` is supported only by the accelerated solver. With ``"Selberherr"`` and
+    ``"PQ"``, the legacy solver uses the electric field in place of :math:`\\nabla E_c / q`.
 
     Example
     -------
+        Silicon values of van Overstraeten and de Man [4]_:
+
         >>> import tidy3d as td
-        >>> default_Si = td.SelberherrImpactIonization(
-        ...   alpha_n_inf=7.03e5,
-        ...   alpha_p_inf=1.582e6,
-        ...   E_n_crit=1.23e6,
-        ...   E_p_crit=2.03e6,
-        ...   beta_n=1,
-        ...   beta_p=1,
-        ...   formulation='PQ'
+        >>> impact_si = td.SelberherrImpactIonization(
+        ...     alpha_n_inf=7.03e5,
+        ...     alpha_p_inf=1.582e6,
+        ...     E_n_crit=1.231e6,
+        ...     E_p_crit=2.036e6,
+        ...     beta_n=1,
+        ...     beta_p=1,
+        ...     formulation="PQ",
         ... )
 
     References
     ----------
-        .. [1] Selberherr, Siegfried. Analysis and simulation of semiconductor devices. Springer Science & Business Media, 1984.
-        .. [2] Vassil Palankovski and Rüdiger Quay. Analysis and simulation of heterostructure devices. Springer Science & Business Media, 2004.
+        .. [1] S. Selberherr, Analysis and Simulation of Semiconductor Devices, Springer, Vienna
+               (1984). DOI: 10.1007/978-3-7091-8752-4.
+        .. [2] A. G. Chynoweth, "Ionization rates for electrons and holes in silicon," Physical
+               Review 109(5), 1537-1540 (1958). DOI: 10.1103/PhysRev.109.1537.
+        .. [3] V. Palankovski and R. Quay, Analysis and Simulation of Heterostructure Devices,
+               Springer, Vienna (2004). DOI: 10.1007/978-3-7091-0560-3.
+        .. [4] R. van Overstraeten and H. de Man, "Measurement of the ionization rates in
+               diffused silicon p-n junctions," Solid-State Electronics 13(5), 583-608 (1970).
+               DOI: 10.1016/0038-1101(70)90139-5.
     """
 
     alpha_n_inf: PositiveFloat = Field(
         title="Electron ionization coefficient at infinite field",
-        description="Electron ionization coefficient at infinite field.",
+        description="Electron ionization coefficient :math:`\\alpha_n^\\infty` at infinite field.",
         json_schema_extra={"units": "1/cm"},
     )
     alpha_p_inf: PositiveFloat = Field(
         title="Hole ionization coefficient at infinite field",
-        description="Hole ionization coefficient at infinite field.",
+        description="Hole ionization coefficient :math:`\\alpha_p^\\infty` at infinite field.",
         json_schema_extra={"units": "1/cm"},
     )
     E_n_crit: PositiveFloat = Field(
         title="Critical electric field for electrons",
-        description="Critical electric field for electrons.",
+        description="Critical field :math:`E_n^{crit}` of electrons.",
         json_schema_extra={"units": "V/cm"},
     )
     E_p_crit: PositiveFloat = Field(
         ...,
         title="Critical electric field for holes",
-        description="Critical electric field for holes.",
+        description="Critical field :math:`E_p^{crit}` of holes.",
         json_schema_extra={"units": "V/cm"},
     )
     beta_n: PositiveFloat = Field(
         title="Exponent for electrons",
-        description="Exponent for electrons.",
+        description="Exponent :math:`\\beta_n` of electrons.",
     )
     beta_p: PositiveFloat = Field(
         title="Exponent for holes",
-        description="Exponent for holes.",
+        description="Exponent :math:`\\beta_p` of holes.",
     )
 
     formulation: Literal["Selberherr", "PQ", "GradQuasiFermi"] = Field(
         default="PQ",
         title="Formulation",
-        description="Driving-force formulation used for impact ionization. "
-        "'Selberherr' uses the conduction-band-edge gradient magnitude, 'PQ' "
-        "projects that gradient onto the carrier-current direction, and "
-        "'GradQuasiFermi' uses the quasi-Fermi-energy gradient magnitude.",
+        description="Driving force of the ionization coefficients. 'Selberherr' uses the "
+        "magnitude of the conduction band edge gradient, 'PQ' its projection on the current "
+        "direction of each carrier, and 'GradQuasiFermi' the magnitude of the quasi-Fermi level "
+        "gradient of each carrier. 'GradQuasiFermi' is supported only by the accelerated "
+        "solver.",
     )

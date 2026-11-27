@@ -97,7 +97,7 @@ Prompt Examples
 
 - *"Fix the warning related to 'structures[0]' extending exactly to simulation edges"*
 - *"Fix the code to avoid the warning related to Bloch vector"*
-- *"Clear the validation error related to ModeSolver plane"*
+- *"Clear the validation error related to ModeSimulation plane"*
 
 **Customization**
 

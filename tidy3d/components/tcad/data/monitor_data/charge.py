@@ -60,21 +60,22 @@ DopingFieldDataset = UnstructuredFieldType | SpatialDataArray
 
 
 class SteadyPotentialData(HeatChargeMonitorData):
-    """Stores electric potential :math:`\\psi` from a charge simulation.
+    """Stores the electric potential :math:`\\psi` from a Charge or Conduction simulation.
 
-    On the accelerated charge solver, the reference of the potential is described in
-    :class:`.SteadyPotentialMonitor`.
+    Notes
+    -----
+    The reference of the potential is described in :class:`.SteadyPotentialMonitor`.
     """
 
     monitor: SteadyPotentialMonitor = Field(
         title="Electric potential monitor",
-        description="Electric potential monitor associated with a `charge` simulation.",
+        description="Electric potential monitor associated with the data.",
     )
 
     potential: FieldDataset | None = Field(
         default=None,
         title="Electric potential series",
-        description="Contains the electric potential series.",
+        description="Electric potential at each bias point.",
         json_schema_extra={"units": "V"},
     )
 
@@ -86,24 +87,19 @@ class SteadyPotentialData(HeatChargeMonitorData):
 
 class SteadyFreeCarrierData(HeatChargeMonitorData):
     """
-    Stores free-carrier concentration in charge simulations.
-
-    Notes
-    -----
-
-        This data contains the carrier concentrations: the amount of electrons and holes per unit volume as defined in the
-        ``monitor``.
+    Stores the electron and hole concentrations :math:`n` and :math:`p` in :math:`cm^{-3}`
+    from a Charge simulation, at each bias point.
     """
 
     monitor: SteadyFreeCarrierMonitor = Field(
         title="Free carrier monitor",
-        description="Free carrier data associated with a Charge simulation.",
+        description="Free carrier monitor associated with the data.",
     )
 
     electrons: VoltageFieldDataset | None = Field(
         default=None,
         title="Electrons series",
-        description=r"Contains the computed electrons concentration :math:`n`.",
+        description=r"Electron concentration :math:`n` at each bias point.",
         json_schema_extra={"units": "1/cm^3"},
     )
     # n = electrons
@@ -111,7 +107,7 @@ class SteadyFreeCarrierData(HeatChargeMonitorData):
     holes: VoltageFieldDataset | None = Field(
         default=None,
         title="Holes series",
-        description=r"Contains the computed holes concentration :math:`p`.",
+        description=r"Hole concentration :math:`p` at each bias point.",
         json_schema_extra={"units": "1/cm^3"},
     )
     # p = holes
@@ -143,39 +139,38 @@ class SteadyDopingData(HeatChargeMonitorData):
     -----
 
         ``donors`` and ``acceptors`` are the total donor and acceptor concentrations :math:`N_d`
-        and :math:`N_a` in :math:`cm^{-3}`. They do not depend on bias, so they carry no
-        voltage coordinate.
+        and :math:`N_a` in :math:`cm^{-3}`. They do not depend on bias and carry no voltage
+        coordinate.
 
         ``ionized_donors`` and ``ionized_acceptors`` are the concentrations :math:`N_d^+` and
-        :math:`N_a^-` that enter the Poisson equation, per bias point. They are ``None``
-        unless some semiconductor medium of the simulation sets ``donor_ionization`` or
-        ``acceptor_ionization``. The ionized fraction is one division, for example
-        :math:`N_d^+/N_d` where :math:`N_d > 0`. See :class:`.SteadyDopingMonitor`.
+        :math:`N_a^-` that enter the Poisson equation, at each bias point. They are ``None``
+        unless a semiconductor medium of the simulation sets ``donor_ionization`` or
+        ``acceptor_ionization``.
     """
 
     monitor: SteadyDopingMonitor = Field(
         title="Doping monitor",
-        description="Doping data associated with a Charge simulation.",
+        description="Doping monitor associated with the data.",
     )
 
     donors: DopingFieldDataset | None = Field(
         default=None,
         title="Donors",
-        description=r"Contains the total donor concentration :math:`N_d`, independent of bias.",
+        description=r"Total donor concentration :math:`N_d`, independent of bias.",
         json_schema_extra={"units": "1/cm^3"},
     )
 
     acceptors: DopingFieldDataset | None = Field(
         default=None,
         title="Acceptors",
-        description=r"Contains the total acceptor concentration :math:`N_a`, independent of bias.",
+        description=r"Total acceptor concentration :math:`N_a`, independent of bias.",
         json_schema_extra={"units": "1/cm^3"},
     )
 
     ionized_donors: VoltageFieldDataset | None = Field(
         default=None,
         title="Ionized donors series",
-        description=r"Contains the ionized donor concentration :math:`N_d^+` per bias point. "
+        description=r"Ionized donor concentration :math:`N_d^+` at each bias point. "
         "``None`` unless a semiconductor medium sets ``donor_ionization`` or "
         "``acceptor_ionization``.",
         json_schema_extra={"units": "1/cm^3"},
@@ -184,8 +179,8 @@ class SteadyDopingData(HeatChargeMonitorData):
     ionized_acceptors: VoltageFieldDataset | None = Field(
         default=None,
         title="Ionized acceptors series",
-        description=r"Contains the ionized acceptor concentration :math:`N_a^-` per bias "
-        "point. ``None`` unless a semiconductor medium sets ``donor_ionization`` or "
+        description=r"Ionized acceptor concentration :math:`N_a^-` at each bias point. "
+        "``None`` unless a semiconductor medium sets ``donor_ionization`` or "
         "``acceptor_ionization``.",
         json_schema_extra={"units": "1/cm^3"},
     )
@@ -222,12 +217,12 @@ class SteadyDopingData(HeatChargeMonitorData):
 
 class SteadyEnergyBandData(HeatChargeMonitorData):
     """
-    Stores energy bands in charge simulations.
+    Stores the energy bands from a Charge simulation, in eV, at each bias point.
 
     Notes
     -----
 
-    This data contains the energy bands data [eV]:
+    The fields are:
 
      .. list-table::
        :widths: 25 25 75
@@ -252,46 +247,58 @@ class SteadyEnergyBandData(HeatChargeMonitorData):
          - ``Efp``
          - Quasi-Fermi level for holes
 
-    as defined in the  ``monitor``.
+    The energies share the reference of the electric potential :math:`\\psi`:
+
+    .. math::
+
+        E_c = -q\\psi - (\\chi - \\chi_\\mathrm{ref}) - \\frac{\\Delta E_g}{2}, \\qquad
+        E_v = E_c - E_g + \\Delta E_g
+
+    where :math:`\\chi` is the electron affinity of the local semiconductor,
+    :math:`\\chi_\\mathrm{ref}` that of the reference semiconductor described in
+    :class:`.VoltageBC`, and :math:`\\Delta E_g` the band-gap narrowing. The legacy solver
+    ignores the electron affinity. :math:`E_{fn}` and :math:`E_{fp}` follow from :math:`n`
+    and :math:`p` with the carrier statistics of the analysis. Outside semiconductors the
+    fields are 0.
     """
 
     monitor: SteadyEnergyBandMonitor = Field(
         title="Energy band monitor",
-        description="Energy bands data associated with a Charge simulation.",
+        description="Energy band monitor associated with the data.",
     )
 
     Ec: VoltageFieldDataset | None = Field(
         default=None,
         title="Conduction band series",
-        description="Contains the computed energy of the bottom of the conduction band :math:`E_c`.",
+        description="Energy of the bottom of the conduction band :math:`E_c` at each bias point.",
         json_schema_extra={"units": "eV"},
     )
 
     Ev: VoltageFieldDataset | None = Field(
         default=None,
         title="Valence band series",
-        description="Contains the computed energy of the top of the valence band :math:`E_v`.",
+        description="Energy of the top of the valence band :math:`E_v` at each bias point.",
         json_schema_extra={"units": "eV"},
     )
 
     Ei: VoltageFieldDataset | None = Field(
         default=None,
         title="Intrinsic Fermi level series",
-        description="Contains the computed intrinsic Fermi level for the material :math:`E_i`.",
+        description="Intrinsic Fermi level :math:`E_i` at each bias point.",
         json_schema_extra={"units": "eV"},
     )
 
     Efn: VoltageFieldDataset | None = Field(
         default=None,
         title="Electron's quasi-Fermi level series",
-        description="Contains the computed quasi-Fermi level for electrons :math:`E_{fn}`.",
+        description="Electron quasi-Fermi level :math:`E_{fn}` at each bias point.",
         json_schema_extra={"units": "eV"},
     )
 
     Efp: VoltageFieldDataset | None = Field(
         default=None,
         title="Hole's quasi-Fermi level series",
-        description="Contains the computed quasi-Fermi level for holes :math:`E_{fp}`.",
+        description="Hole quasi-Fermi level :math:`E_{fp}` at each bias point.",
         json_schema_extra={"units": "eV"},
     )
 
@@ -425,38 +432,39 @@ class SteadyEnergyBandData(HeatChargeMonitorData):
 
 class SteadyCapacitanceData(HeatChargeMonitorData):
     """
-    Class that stores capacitance data from a Charge simulation.
+    Stores the capacitance data of a :class:`.SteadyCapacitanceMonitor`.
 
     Notes
     -----
 
-    The small-signal capacitance of electrons :math:`C_n` and holes :math:`C_p` is the derivative
-    of the electron charge :math:`Q_n = q \\int n \\, dV` and the hole charge
-    :math:`Q_p = q \\int p \\, dV`, integrated over the monitor region, with respect to the
-    applied voltage. Where a medium sets ``donor_ionization`` or ``acceptor_ionization``, the
-    charges count the carriers bound on dopants, :math:`Q_n = q \\int (n + N_D - N_D^+) \\, dV`
-    and :math:`Q_p = q \\int (p + N_A - N_A^-) \\, dV`, so that the capacitance equals the
-    small-signal capacitance of the AC analysis. At a bias point :math:`V_i` of the sweep it is
-    the central difference over the neighboring bias points:
+    The electron and hole capacitances :math:`C_n` and :math:`C_p` are the derivatives, with
+    respect to the swept voltage, of the electron charge :math:`Q_n = q \\int n \\, dV` and
+    the hole charge :math:`Q_p = q \\int p \\, dV` integrated over the monitor region. Where
+    a medium sets ``donor_ionization`` or ``acceptor_ionization``, the charges also count the
+    carriers bound on dopants, :math:`Q_n = q \\int (n + N_d - N_d^+) \\, dV` and
+    :math:`Q_p = q \\int (p + N_a - N_a^-) \\, dV`. At a bias point :math:`V_i` of the sweep
+    the derivative is the central difference over the neighboring bias points:
 
     .. math::
 
         C_{n,p}(V_i) = \\frac{Q_{n,p}(V_{i+1}) - Q_{n,p}(V_{i-1})}{V_{i+1} - V_{i-1}}
 
     The first and the last bias point use the difference to their single neighbor. The bias
-    points need not be equally spaced. The capacitance is only computed when a voltage source
-    sweeps at least two bias points.
+    points need not be equally spaced. The capacitance is NaN at a bias point whose two
+    difference neighbors lie less than 1e-7 V apart, for example at the last bias point when
+    the last two lie less than 1e-7 V apart. The capacitances are in fF in 3D and in fF/μm in
+    2D.
     """
 
     monitor: SteadyCapacitanceMonitor = Field(
         title="Capacitance monitor",
-        description="Capacitance data associated with a Charge simulation.",
+        description="Capacitance monitor associated with the data.",
     )
 
     hole_capacitance: SteadyVoltageDataArray | None = Field(
         default=None,
         title="Hole capacitance",
-        description="Small signal capacitance :math:`(\\frac{dQ_p}{dV})` associated to the monitor. "
+        description="Hole capacitance :math:`C_p = dQ_p/dV` of the monitor region. "
         "Units: fF (3D) or fF/μm (2D, per unit length).",
         json_schema_extra={"units": "fF"},
     )
@@ -465,7 +473,7 @@ class SteadyCapacitanceData(HeatChargeMonitorData):
     electron_capacitance: SteadyVoltageDataArray | None = Field(
         default=None,
         title="Electron capacitance",
-        description="Small signal capacitance :math:`(\\frac{dQn}{dV})` associated to the monitor. "
+        description="Electron capacitance :math:`C_n = dQ_n/dV` of the monitor region. "
         "Units: fF (3D) or fF/μm (2D, per unit length).",
         json_schema_extra={"units": "fF"},
     )
@@ -509,23 +517,19 @@ class SteadyCapacitanceData(HeatChargeMonitorData):
 
 class SteadyElectricFieldData(HeatChargeMonitorData):
     """
-    Stores electric field :math:`\\vec{E}` from a Charge/Conduction simulation.
-
-    Notes
-    -----
-        The electric field is computed as the negative gradient of the electric potential :math:`\\vec{E} = -\\nabla \\psi`.
-        It is given in units of :math:`V/\\mu m` (Volts per micrometer).
+    Stores the electric field :math:`\\vec{E} = -\\nabla \\psi` in :math:`V/\\mu m` from a
+    Charge or Conduction simulation.
     """
 
     monitor: SteadyElectricFieldMonitor = Field(
         title="Electric field monitor",
-        description="Electric field data associated with a Charge/Conduction simulation.",
+        description="Electric field monitor associated with the data.",
     )
 
     E: UnstructuredFieldType | None = Field(
         default=None,
         title="Electric field",
-        description="Contains the computed electric field.",
+        description="Electric field vector at each bias point.",
         json_schema_extra={"units": ":math:`V/\\mu m`"},
     )
 
@@ -549,22 +553,24 @@ class SteadyElectricFieldData(HeatChargeMonitorData):
 
 
 class SteadyChargeResidualData(HeatChargeMonitorData):
-    """Stores per-node residual snapshots from a Charge simulation.
+    """Stores the residuals recorded by a :class:`.SteadyChargeResidualMonitor`.
 
     Notes
     -----
-        ``residual_potential``, ``residual_electrons``, ``residual_holes`` (and
-        ``residual_temperature`` when the thermal solver is active) are the
-        per-node signed residual components of each governing equation.  They are
-        dimensionless and on the same scale as the simulation's convergence
-        tolerance, so the nodes with the largest magnitude (approaching or
-        exceeding that tolerance) are where the solution least satisfies the
-        equations (the least-converged regions).
+        Each field is the signed residual of one equation at each bias point. The Poisson and
+        continuity residuals are dimensionless and on the scale that
+        ``ChargeToleranceSpec.rel_tol`` bounds, so the points with the largest magnitude show
+        where the solution is least converged.
+
+        The heat equation residual is not normalized. It is the imbalance of the discrete heat
+        equation at each mesh node, and the heat solve stops on a fixed internal tolerance
+        rather than on ``rel_tol``. Compare its values with each other, to see where the
+        temperature is least converged, not with the other three residuals.
     """
 
     monitor: SteadyChargeResidualMonitor = Field(
         title="Residual monitor",
-        description="Per-node residual monitor associated with a Charge simulation.",
+        description="Residual monitor associated with the data.",
     )
 
     residual_potential: VoltageFieldDataset = Field(
@@ -575,23 +581,21 @@ class SteadyChargeResidualData(HeatChargeMonitorData):
 
     residual_electrons: VoltageFieldDataset = Field(
         title="Electron continuity residual",
-        description="Signed residual of the electron continuity (carrier conservation) "
-        "equation :math:`R_n`.",
+        description="Signed residual of the electron continuity equation :math:`R_n`.",
         json_schema_extra={"units": "dimensionless"},
     )
 
     residual_holes: VoltageFieldDataset = Field(
         title="Hole continuity residual",
-        description="Signed residual of the hole continuity (carrier conservation) "
-        "equation :math:`R_p`.",
+        description="Signed residual of the hole continuity equation :math:`R_p`.",
         json_schema_extra={"units": "dimensionless"},
     )
 
     residual_temperature: VoltageFieldDataset | None = Field(
         default=None,
         title="Thermal residual",
-        description="Signed residual of the heat equation :math:`R_T`. "
-        "Present only when the thermal solver is active.",
+        description="Signed residual of the heat equation :math:`R_T`. ``None`` unless the "
+        "analysis solves the lattice temperature.",
         json_schema_extra={"units": "dimensionless"},
     )
 
@@ -610,27 +614,26 @@ class SteadyChargeResidualData(HeatChargeMonitorData):
 
 class SelfHeatingData(HeatChargeMonitorData):
     """
-    Stores the volumetric self-heating rate :math:`q` from a Charge/Conduction simulation.
+    Stores the volumetric self-heating rate :math:`q` from a Charge or Conduction simulation.
 
     Notes
     -----
-        ``heat_rate`` is the *total* volumetric heat generation rate in
-        :math:`W/\\mu m^3`: Joule heating :math:`\\vec{J} \\cdot \\vec{E}` for a
-        ``Conduction`` simulation, and Joule plus recombination heating for a ``Charge``
-        simulation. Positive values generate heat, matching the sign convention of
-        :class:`HeatSource`, so the field can be handed straight to a ``Heat``
-        simulation through ``to_spatial_data_array``.
+        ``heat_rate`` is the volumetric heat generation rate in :math:`W/\\mu m^3`: the Joule
+        heating :math:`\\vec{J} \\cdot \\vec{E}` in a Conduction simulation, and the sum of
+        Joule and recombination heating in a Charge simulation. Positive values generate
+        heat, as in :class:`.HeatSource`, so the field resampled with
+        ``to_spatial_data_array`` can be the ``rate`` of a :class:`.HeatSource`.
     """
 
     monitor: SelfHeatingMonitor = Field(
         title="Self-heating monitor",
-        description="Self-heating monitor associated with a Charge/Conduction simulation.",
+        description="Self-heating monitor associated with the data.",
     )
 
     heat_rate: FieldDataset | None = Field(
         default=None,
         title="Volumetric heat rate",
-        description="Contains the computed total volumetric heat generation rate.",
+        description="Volumetric heat generation rate at each bias point.",
         json_schema_extra={"units": VOLUMETRIC_HEAT_RATE},
     )
 
@@ -642,10 +645,9 @@ class SelfHeatingData(HeatChargeMonitorData):
     def total_power(self, voltage: float | None = None) -> float:
         """Integrate the heat rate over the recorded region.
 
-        Returns watts in 3D, and watts per micron of depth in 2D, where the mesh cells are
-        areas. Useful either side of ``to_spatial_data_array``: the resampling and the
-        second interpolation onto the consuming simulation's mesh both cost accuracy, and
-        comparing the total before and after is the cheapest way to see how much.
+        Returns watts in 3D and watts per micrometer of depth in 2D. Compare it with the
+        integral of the field resampled by ``to_spatial_data_array`` to see how much power
+        the resampling loses.
 
         Parameters
         ----------
@@ -672,19 +674,19 @@ class SelfHeatingData(HeatChargeMonitorData):
 
 class SteadyCurrentDensityData(HeatChargeMonitorData):
     """
-    Stores current density :math:`\\vec{J}` from a Charge/Conduction simulation.
-    Units: :math:`A/\\mu m^2` (3D) or :math:`A/\\mu m` (2D, per unit length).
+    Stores the current density :math:`\\vec{J}` in :math:`A/\\mu m^2` from a Charge or
+    Conduction simulation, in 2D and in 3D simulations alike.
     """
 
     monitor: SteadyCurrentDensityMonitor = Field(
         title="Current density monitor",
-        description="Current density data associated with a Charge/Conduction simulation.",
+        description="Current density monitor associated with the data.",
     )
 
     J: UnstructuredFieldType | None = Field(
         default=None,
         title="Current density",
-        description="Contains the computed current density.",
+        description="Current density vector at each bias point.",
         discriminator=TYPE_TAG_STR,
         json_schema_extra={"units": ":math:`A/\\mu m^2`"},
     )
@@ -713,91 +715,89 @@ class SteadyCurrentDensityData(HeatChargeMonitorData):
 
 
 class SteadyGenerationRecombinationData(HeatChargeMonitorData):
-    """Stores per-node generation-recombination rates from a Charge simulation.
+    """Stores the generation-recombination rates from a Charge simulation.
 
     Notes
     -----
-        ``net_recombination`` is the net generation-recombination rate entering
-        the carrier continuity equations, :math:`U = R - G`, over every
-        generation and recombination mechanism active in the simulation's media.
-        Recombination is positive (removes carriers) and generation is negative
-        (adds carriers). The remaining fields hold the individual mechanism
-        contributions that make it up; each is reported when its mechanism is
-        active in some medium and stays ``None`` otherwise, and together they sum
-        to ``net_recombination``. ``shockley_reed_hall`` includes any
-        trap-assisted-tunneling field enhancement. Rates are in
-        :math:`cm^{-3}\\,s^{-1}`.
+        ``net_recombination`` is the net rate :math:`U = R - G` that enters the carrier
+        continuity equations, summed over every generation and recombination mechanism active
+        in the media of the simulation. Recombination is positive and generation is negative.
+        The other fields hold the contribution of each mechanism on the same sign convention.
+        Each is ``None`` unless a semiconductor medium of the simulation uses the mechanism,
+        and together they sum to ``net_recombination``. ``shockley_reed_hall`` includes the
+        field enhancement of a :class:`.HurkxTrapAssistedTunneling` model. Rates are in
+        :math:`cm^{-3}\\,s^{-1}`, at each bias point.
     """
 
     monitor: SteadyGenerationRecombinationMonitor = Field(
         title="Generation-recombination monitor",
-        description="Generation-recombination rate monitor associated with a Charge simulation.",
+        description="Generation-recombination monitor associated with the data.",
     )
 
     net_recombination: VoltageFieldDataset | None = Field(
         default=None,
         title="Net generation-recombination rate",
-        description="Net generation-recombination source term :math:`U = R - G` entering the "
-        "continuity equations, including every generation-recombination mechanism active "
-        "in the simulation's media (recombination positive, generation negative).",
+        description="Net generation-recombination rate :math:`U = R - G` that enters the "
+        "continuity equations, summed over every mechanism active in the media of the "
+        "simulation. Recombination is positive and generation is negative.",
         json_schema_extra={"units": "1/(cm^3 s)"},
     )
 
     impact_ionization: VoltageFieldDataset | None = Field(
         default=None,
         title="Impact-ionization generation rate",
-        description="Signed contribution of impact-ionization (avalanche) generation, "
-        ":math:`-G_\\mathrm{ii}` (negative, since generation adds carriers). Present only "
-        "when an impact-ionization model is active.",
+        description="Contribution of impact ionization, :math:`-G_\\mathrm{ii}`, which is "
+        "negative. ``None`` unless a medium uses :class:`.SelberherrImpactIonization`.",
         json_schema_extra={"units": "1/(cm^3 s)"},
     )
 
     shockley_reed_hall: VoltageFieldDataset | None = Field(
         default=None,
-        title="Shockley-Reed-Hall recombination rate",
-        description="Signed contribution of Shockley-Reed-Hall recombination, "
+        title="Shockley-Read-Hall recombination rate",
+        description="Contribution of Shockley-Read-Hall recombination, "
         ":math:`R_\\mathrm{SRH}`, positive where :math:`np > n_i^2` and "
-        "negative where :math:`np < n_i^2`. Present only when the mechanism is "
-        "active.",
+        "negative where :math:`np < n_i^2`. ``None`` unless a medium uses "
+        ":class:`.ShockleyReedHallRecombination`.",
         json_schema_extra={"units": "1/(cm^3 s)"},
     )
 
     auger: VoltageFieldDataset | None = Field(
         default=None,
         title="Auger recombination rate",
-        description="Signed contribution of Auger recombination, "
+        description="Contribution of Auger recombination, "
         ":math:`R_\\mathrm{Auger}`, positive where :math:`np > n_i^2` and "
-        "negative where :math:`np < n_i^2`. Present only when the mechanism is "
-        "active.",
+        "negative where :math:`np < n_i^2`. ``None`` unless a medium uses "
+        ":class:`.AugerRecombination`.",
         json_schema_extra={"units": "1/(cm^3 s)"},
     )
 
     radiative: VoltageFieldDataset | None = Field(
         default=None,
         title="Radiative recombination rate",
-        description="Signed contribution of radiative recombination, "
+        description="Contribution of radiative recombination, "
         ":math:`R_\\mathrm{rad}`, positive where :math:`np > n_i^2` and "
-        "negative where :math:`np < n_i^2`. Present only when the mechanism is "
-        "active.",
+        "negative where :math:`np < n_i^2`. ``None`` unless a medium uses "
+        ":class:`.RadiativeRecombination`.",
         json_schema_extra={"units": "1/(cm^3 s)"},
     )
 
     band_to_band_tunneling: VoltageFieldDataset | None = Field(
         default=None,
         title="Band-to-band tunneling rate",
-        description="Signed contribution of band-to-band tunneling, "
+        description="Contribution of band-to-band tunneling, "
         ":math:`-G_\\mathrm{btbt}`, negative (net generation) where "
         ":math:`np < n_i^2`, as in a reverse-biased junction, and positive where "
-        ":math:`np > n_i^2`. Present only when the mechanism is active.",
+        ":math:`np > n_i^2`. ``None`` unless a medium uses "
+        ":class:`.HurkxDirectBandToBandTunneling`.",
         json_schema_extra={"units": "1/(cm^3 s)"},
     )
 
     distributed_generation: VoltageFieldDataset | None = Field(
         default=None,
         title="Distributed carrier generation rate",
-        description="Signed contribution of distributed carrier generation, "
-        ":math:`-G_\\mathrm{dist}` (negative, since generation adds carriers). "
-        "Present only when the mechanism is active.",
+        description="Contribution of distributed carrier generation, "
+        ":math:`-G_\\mathrm{dist}`, which is negative. ``None`` unless a medium uses "
+        ":class:`.DistributedGeneration`.",
         json_schema_extra={"units": "1/(cm^3 s)"},
     )
 

@@ -7,9 +7,9 @@ from typing import TYPE_CHECKING, Any, ClassVar
 
 import autograd.numpy as np
 import shapely
+from flexcompute.geometry.base import padded_bounds, surface_boxes
 from pydantic import Field
 
-from tidy3d._optional_imports import verify_packages_import
 from tidy3d.components.autograd import TracedSize, get_static
 from tidy3d.components.autograd.path_utils import (
     indexed_traced_paths,
@@ -18,9 +18,10 @@ from tidy3d.components.autograd.path_utils import (
 from tidy3d.components.autograd.types import PathType
 from tidy3d.components.base import cached_property
 from tidy3d.components.geometry.float_utils import increment_float
-from tidy3d.components.types import Axis, Coordinate, MatrixReal4x4  # noqa: TC
-from tidy3d.components.viz.styles import ARROW_LENGTH
-from tidy3d.constants import MICROMETER, fp_eps, inf
+from tidy3d.components.types import Axis, Coordinate  # noqa: TC
+from tidy3d.components.viz.arrows import plot_arrow
+from tidy3d.components.viz.styles import ARROW_LENGTH, arrow_style
+from tidy3d.constants import MICROMETER, fp_eps
 from tidy3d.exceptions import (
     AdjointError,
     SetupError,
@@ -28,15 +29,11 @@ from tidy3d.exceptions import (
 )
 
 from .abstract_primitives import Centered, SimplePlaneIntersection
-from .core import _BOX_FACES, _TRANSLATION_PATH, Geometry
+from .core import _BOX_FACES, _TRANSLATION_PATH, at_core
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable
-
     import pydantic
-    from matplotlib.backend_bases import Event
-    from matplotlib.patches import FancyArrowPatch
-    from numpy.typing import ArrayLike, NDArray
+    from numpy.typing import NDArray
     from typing_extensions import Self
 
     from tidy3d.components.autograd import AutogradFieldMap
@@ -44,11 +41,12 @@ if TYPE_CHECKING:
     from tidy3d.components.autograd.types import GeometryAdjointSettings
     from tidy3d.components.types import (
         Ax,
-        Bound,
         Shapely,
         Size,
     )
     from tidy3d.em.translate.sample_sets import SamplingContext, SurfaceSampleSet
+
+    from .core import Geometry
 
 
 class Box(SimplePlaneIntersection, Centered):
@@ -102,16 +100,6 @@ class Box(SimplePlaneIntersection, Centered):
             )
         return self.size.index(0.0)
 
-    @staticmethod
-    def _surface_keys(size: Size) -> tuple[list[str], set[int]]:
-        """Return the canonical surface keys and indices dropped for infinite dimensions."""
-        surface_keys = [coord + direction for coord in "xyz" for direction in "-+"]
-        del_idx = {
-            2 * idx + offset for idx, _size in enumerate(size) if _size == inf for offset in (0, 1)
-        }
-        surface_keys = [key for idx, key in enumerate(surface_keys) if idx not in del_idx]
-        return surface_keys, del_idx
-
     @classmethod
     def surfaces(cls, size: Size, center: Coordinate, **kwargs: Any) -> list[Self]:
         """Returns a list of 6 :class:`~tidy3d.Box` instances corresponding to each surface of a 3D volume.
@@ -132,55 +120,23 @@ class Box(SimplePlaneIntersection, Centered):
         -------
         >>> b = Box.surfaces(size=(1, 2, 3), center=(3, 2, 1))
         """
+        try:
+            faces = surface_boxes(center, size)
+        except ValueError as error:
+            raise SetupError(str(error)) from None
 
-        if any(s == 0.0 for s in size):
-            raise SetupError(
-                "Can't generate surfaces for the given object because it has zero volume."
-            )
-
-        bounds = Box(center=center, size=size).bounds
-
-        # Set up geometry data and names for each surface:
-        centers = [list(center) for _ in range(6)]
-        sizes = [list(size) for _ in range(6)]
-
-        surface_index = 0
-        for dim_index in range(3):
-            for min_max_index in range(2):
-                new_center = centers[surface_index]
-                new_size = sizes[surface_index]
-
-                new_center[dim_index] = bounds[min_max_index][dim_index]
-                new_size[dim_index] = 0.0
-
-                centers[surface_index] = new_center
-                sizes[surface_index] = new_size
-
-                surface_index += 1
-
-        surface_keys, del_idx = cls._surface_keys(size)
         name_base = kwargs.pop("name", "")
         kwargs.pop("normal_dir", None)
 
-        def del_items(items: Iterable, indices: set[int]) -> list:
-            """Delete list items at indices."""
-            return [i for j, i in enumerate(items) if j not in indices]
-
-        centers = del_items(centers, del_idx)
-        sizes = del_items(sizes, del_idx)
-        names = [name_base + "_" + surface_key for surface_key in surface_keys]
-        normal_dirs = [surface_key[-1] for surface_key in surface_keys]
-
         surfaces = []
-        for _cent, _size, _name, _normal_dir in zip(centers, sizes, names, normal_dirs):
+        for surface_key, face_center, face_size in faces:
             if "normal_dir" in cls.model_fields:
-                kwargs["normal_dir"] = _normal_dir
+                kwargs["normal_dir"] = surface_key[-1]
 
             if "name" in cls.model_fields:
-                kwargs["name"] = _name
+                kwargs["name"] = name_base + "_" + surface_key
 
-            surface = cls(center=_cent, size=_size, **kwargs)
-            surfaces.append(surface)
+            surfaces.append(cls(center=face_center, size=face_size, **kwargs))
 
         return surfaces
 
@@ -211,7 +167,7 @@ class Box(SimplePlaneIntersection, Centered):
         exclude_surfaces = kwargs.pop("exclude_surfaces", None)
         surfaces = cls.surfaces(size=size, center=center, **kwargs)
         if exclude_surfaces:
-            surface_keys, _ = cls._surface_keys(size)
+            surface_keys = [surface_key for surface_key, _, _ in surface_boxes(center, size)]
             exclude_surfaces = set(exclude_surfaces)
             surfaces = [
                 surf
@@ -220,152 +176,7 @@ class Box(SimplePlaneIntersection, Centered):
             ]
         return surfaces
 
-    @verify_packages_import(["trimesh"])
-    def _do_intersections_tilted_plane(
-        self,
-        normal: Coordinate,
-        origin: Coordinate,
-        to_2D: MatrixReal4x4,
-        quad_segs: int | None = None,
-    ) -> list[Shapely]:
-        """Return a list of shapely geometries at the plane specified by normal and origin.
-
-        Parameters
-        ----------
-        normal : Coordinate
-            Vector defining the normal direction to the plane.
-        origin : Coordinate
-            Vector defining the plane origin.
-        to_2D : MatrixReal4x4
-            Transformation matrix to apply to resulting shapes.
-        quad_segs : Optional[int] = None
-            Number of segments used to discretize circular shapes. Not used for Box geometry.
-
-        Returns
-        -------
-        list[shapely.geometry.base.BaseGeometry]
-            List of 2D shapes that intersect plane.
-            For more details refer to
-            `Shapely's Documentation <https://shapely.readthedocs.io/en/stable/project.html>`_.
-        """
-        import trimesh
-
-        (x0, y0, z0), (x1, y1, z1) = self.bounds
-        vertices = [
-            (x0, y0, z0),  # 0
-            (x0, y0, z1),  # 1
-            (x0, y1, z0),  # 2
-            (x0, y1, z1),  # 3
-            (x1, y0, z0),  # 4
-            (x1, y0, z1),  # 5
-            (x1, y1, z0),  # 6
-            (x1, y1, z1),  # 7
-        ]
-        faces = [
-            (0, 1, 3, 2),  # -x
-            (4, 6, 7, 5),  # +x
-            (0, 4, 5, 1),  # -y
-            (2, 3, 7, 6),  # +y
-            (0, 2, 6, 4),  # -z
-            (1, 5, 7, 3),  # +z
-        ]
-        mesh = trimesh.Trimesh(vertices, faces)
-
-        section = mesh.section(plane_origin=origin, plane_normal=normal)
-        if section is None:
-            return []
-        path, _ = section.to_2D(to_2D=to_2D)
-        return path.polygons_full
-
-    def intersections_plane(
-        self,
-        x: float | None = None,
-        y: float | None = None,
-        z: float | None = None,
-        cleanup: bool = True,
-        quad_segs: int | None = None,
-        section_tolerance_2d: bool = False,
-    ) -> list[Shapely]:
-        """Returns shapely geometry at plane specified by one non None value of x,y,z.
-
-        Parameters
-        ----------
-        x : float = None
-            Position of plane in x direction, only one of x,y,z can be specified to define plane.
-        y : float = None
-            Position of plane in y direction, only one of x,y,z can be specified to define plane.
-        z : float = None
-            Position of plane in z direction, only one of x,y,z can be specified to define plane.
-        cleanup : bool = True
-            If True, removes extremely small features from each polygon's boundary.
-        quad_segs : Optional[int] = None
-            Number of segments used to discretize circular shapes. Not used for Box geometry.
-        section_tolerance_2d : bool = False
-            See :meth:`Geometry.intersections_plane`.
-
-        Returns
-        -------
-        list[shapely.geometry.base.BaseGeometry]
-            List of 2D shapes that intersect plane.
-            For more details refer to
-            `Shapely's Documentation <https://shapely.readthedocs.io/en/stable/project.html>`_.
-        """
-        axis, position = self.parse_xyz_kwargs(x=x, y=y, z=z)
-        # same as np.isclose(size, 0, rtol=fp_eps, atol=fp_eps), without its per-call overhead
-        use_2d_tolerance = section_tolerance_2d and abs(self.size[axis]) <= fp_eps
-        if not self.intersects_axis_position(axis, position, section_tolerance_2d=use_2d_tolerance):
-            return []
-        z0, (x0, y0) = self.pop_axis(self.center, axis=axis)
-        Lz, (Lx, Ly) = self.pop_axis(self.size, axis=axis)
-        if use_2d_tolerance and np.isclose(position, z0, rtol=fp_eps, atol=fp_eps):
-            position = z0
-        dz = np.abs(z0 - position)
-        if dz > Lz / 2 + fp_eps:
-            return []
-
-        minx = x0 - Lx / 2
-        miny = y0 - Ly / 2
-        maxx = x0 + Lx / 2
-        maxy = y0 + Ly / 2
-
-        # handle case where the box vertices are identical; the inline test is np.isclose's own
-        # formula, so the slow np.isclose call only runs for degenerate or infinite boxes
-        if (
-            abs(minx - maxx) <= 1e-8 + 1e-5 * abs(maxx)
-            and np.isclose(minx, maxx)
-            and np.isclose(miny, maxy)
-        ):
-            return [self.make_shapely_point(minx, miny)]
-
-        return [self.make_shapely_box(minx, miny, maxx, maxy)]
-
-    def inside(self, x: NDArray[float], y: NDArray[float], z: NDArray[float]) -> NDArray[bool]:
-        """For input arrays ``x``, ``y``, ``z`` of arbitrary but identical shape, return an array
-        with the same shape which is ``True`` for every point in zip(x, y, z) that is inside the
-        volume of the :class:`~tidy3d.Geometry`, and ``False`` otherwise.
-
-        Parameters
-        ----------
-        x : np.ndarray[float]
-            Array of point positions in x direction.
-        y : np.ndarray[float]
-            Array of point positions in y direction.
-        z : np.ndarray[float]
-            Array of point positions in z direction.
-
-        Returns
-        -------
-        np.ndarray[bool]
-            ``True`` for every point that is inside the geometry.
-        """
-        self._ensure_equal_shape(x, y, z)
-        x0, y0, z0 = self.center
-        Lx, Ly, Lz = self.size
-        dist_x = np.abs(x - x0)
-        dist_y = np.abs(y - y0)
-        dist_z = np.abs(z - z0)
-        return (dist_x <= Lx / 2) * (dist_y <= Ly / 2) * (dist_z <= Lz / 2)
-
+    @at_core
     def intersections_with(
         self,
         other: Geometry,
@@ -381,7 +192,8 @@ class Box(SimplePlaneIntersection, Centered):
         other : :class:`~tidy3d.Geometry`
             Geometry to intersect with.
         cleanup : bool = True
-            If True, removes extremely small features from each polygon's boundary.
+            If True, applies precision-grid cleanup and boundary simplification;
+            features that collapse on the grid are discarded.
         quad_segs : Optional[int] = None
             Number of segments used to discretize circular shapes. If ``None``, uses
             high-quality visualization settings.
@@ -402,51 +214,12 @@ class Box(SimplePlaneIntersection, Centered):
                 "Intersections with other geometry are only calculated from a 2D box."
             )
 
-        # Don't bother if the geometry doesn't intersect the self at all.
-        # Plotting opts into the section-aware precheck so zero-thickness 2D shapes
-        # that are only off by ``fp_eps`` still reach ``intersections_plane()`` below.
-        normal_ind = self.size.index(0.0)
-        if section_tolerance_2d:
-            if not other.intersects_axis_position(
-                normal_ind,
-                self.center[normal_ind],
-                section_tolerance_2d=True,
-            ):
-                return []
-        elif not other.intersects(self):
-            return []
-
-        # get list of Shapely shapes that intersect at the self
-        dim = "xyz"[normal_ind]
-        pos = self.center[normal_ind]
-        xyz_kwargs = {dim: pos}
-        shapes_plane = other.intersections_plane(
+        return self._core.intersections_with(
+            other._core,
             cleanup=cleanup,
             quad_segs=quad_segs,
             section_tolerance_2d=section_tolerance_2d,
-            **xyz_kwargs,
         )
-
-        # intersect all shapes with the input self
-        bs_min, bs_max = (self.pop_axis(bounds, axis=normal_ind)[1] for bounds in self.bounds)
-
-        # A finite, contained section needs no window polygon or clipping operation.
-        other_min, other_max = (
-            self.pop_axis(bounds, axis=normal_ind)[1] for bounds in other.bounds
-        )
-        if (
-            not section_tolerance_2d
-            and all(
-                -inf < bmin <= omin and omax <= bmax < inf
-                for bmin, bmax, omin, omax in zip(bs_min, bs_max, other_min, other_max)
-            )
-            and all(shape.area > 0 for shape in shapes_plane)
-        ):
-            return [Geometry.evaluate_inf_shape(shape) for shape in shapes_plane]
-
-        shapely_box = self.make_shapely_box(bs_min[0], bs_min[1], bs_max[0], bs_max[1])
-        shapely_box = Geometry.evaluate_inf_shape(shapely_box)
-        return list(shapely.intersection(Geometry.evaluate_inf_shape(shapes_plane), shapely_box))
 
     @staticmethod
     def _bulk_intersections_plane(
@@ -506,45 +279,8 @@ class Box(SimplePlaneIntersection, Centered):
         Box
             Padded instance of :class:`~tidy3d.Box`.
         """
-
-        # Validate that padding values are non-negative
-        for axis_name, axis_padding in zip(("x", "y", "z"), (x, y, z)):
-            if axis_padding is not None:
-                if not isinstance(axis_padding, (tuple, list)) or len(axis_padding) != 2:
-                    raise ValueError(f"Padding for {axis_name}-axis must be a tuple of two values.")
-                if any(p < 0 for p in axis_padding):
-                    raise ValueError(
-                        f"Padding values for {axis_name}-axis must be non-negative. Got {axis_padding}."
-                    )
-
-        rmin, rmax = self.bounds
-
-        def bound_array(arrs: ArrayLike, idx: int) -> NDArray:
-            return np.array([(a[idx] if a is not None else 0) for a in arrs])
-
-        # parse padding sizes for simulation
-        drmin = bound_array((x, y, z), 0)
-        drmax = bound_array((x, y, z), 1)
-
-        rmin = np.array(rmin) - drmin
-        rmax = np.array(rmax) + drmax
-
+        rmin, rmax = padded_bounds(self.bounds, x, y, z)
         return Box.from_bounds(rmin=rmin, rmax=rmax)
-
-    @cached_property
-    def bounds(self) -> Bound:
-        """Returns bounding box min and max coordinates.
-
-        Returns
-        -------
-        tuple[float, float, float], tuple[float, float float]
-            Min and max bounds packaged as ``(minx, miny, minz), (maxx, maxy, maxz)``.
-        """
-        size = self.size
-        center = self.center
-        coord_min = tuple(c - s / 2 for (s, c) in zip(size, center))
-        coord_max = tuple(c + s / 2 for (s, c) in zip(size, center))
-        return (coord_min, coord_max)
 
     @cached_property
     def geometry(self) -> Box:
@@ -556,11 +292,6 @@ class Box(SimplePlaneIntersection, Centered):
             Instance of :class:`~tidy3d.Box` representing self's geometry.
         """
         return Box(center=self.center, size=self.size)
-
-    @cached_property
-    def zero_dims(self) -> list[Axis]:
-        """A list of axes along which the :class:`~tidy3d.Box` is zero-sized."""
-        return [dim for dim, size in enumerate(self.size) if size == 0]
 
     @cached_property
     def _normal_2dmaterial(self) -> Axis:
@@ -624,10 +355,6 @@ class Box(SimplePlaneIntersection, Centered):
         matplotlib.axes._subplots.Axes
             The matplotlib axes with the arrow added.
         """
-        from matplotlib import patches
-
-        from tidy3d.components.viz.styles import arrow_style
-
         plot_axis, _ = self.parse_xyz_kwargs(x=x, y=y, z=z)
         _, (dx, dy) = self.pop_axis(direction, axis=plot_axis)
 
@@ -643,151 +370,57 @@ class Box(SimplePlaneIntersection, Centered):
             )
             center = arrow_base
 
-        _, (dx, dy) = self.pop_axis(direction, axis=plot_axis)
         components_in_plane = any(not np.isclose(component, 0) for component in (dx, dy))
 
         # plot if arrow in plotting plane and some non-zero component can be displayed.
         if arrow_intersecting_plane and components_in_plane:
             _, (x0, y0) = self.pop_axis(center, axis=plot_axis)
-
-            # Reasonable value for temporary arrow size.  The correct size and direction
-            # have to be calculated after all transforms have been set.  That is why we
-            # use a callback to do these calculations only at the drawing phase.
-            xmin, xmax = ax.get_xlim()
-            ymin, ymax = ax.get_ylim()
-            v_x = (xmax - xmin) / 10
-            v_y = (ymax - ymin) / 10
-
-            directions = (1.0, -1.0) if both_dirs else (1.0,)
-            for sign in directions:
-                arrow = patches.FancyArrowPatch(
-                    (x0, y0),
-                    (x0 + v_x, y0 + v_y),
-                    arrowstyle=arrow_style(),
-                    color=color,
-                    alpha=alpha,
-                    zorder=np.inf,
-                )
-                # Don't draw this arrow until it's been reshaped
-                arrow.set_visible(False)
-
-                callback = self._arrow_shape_cb(
-                    arrow, (x0, y0), (dx, dy), sign, bend_radius if bend_axis == plot_axis else None
-                )
-                callback_id = ax.figure.canvas.mpl_connect("draw_event", callback)
-
-                # Store a reference to the callback because mpl_connect does not.
-                arrow.set_shape_cb = (callback_id, callback)
-
-                ax.add_patch(arrow)
+            plot_arrow(
+                ax,
+                (x0, y0),
+                (dx, dy),
+                arrow_style=arrow_style(),
+                length=ARROW_LENGTH,
+                color=color,
+                alpha=alpha,
+                bend_radius=bend_radius if bend_axis == plot_axis else None,
+                both_directions=both_dirs,
+            )
 
         return ax
 
-    @staticmethod
-    def _arrow_shape_cb(
-        arrow: FancyArrowPatch,
-        pos: tuple[float, float],
-        direction: ArrayLike,
-        sign: float,
-        bend_radius: float | None,
-    ) -> Callable[[Event], None]:
-        from matplotlib import patches
-
-        def _cb(event: Event) -> None:
-            # We only want to set the shape once, so we disconnect ourselves
-            event.canvas.mpl_disconnect(arrow.set_shape_cb[0])
-
-            transform = arrow.axes.transData.transform
-            scale_x = transform((1, 0))[0] - transform((0, 0))[0]
-            scale_y = transform((0, 1))[1] - transform((0, 0))[1]
-            scale = max(scale_x, scale_y)  # <-- Hack: This is a somewhat arbitrary choice.
-            arrow_length = ARROW_LENGTH * event.canvas.figure.get_dpi() / scale
-
-            if bend_radius:
-                v_norm = (direction[0] ** 2 + direction[1] ** 2) ** 0.5
-                vx_norm = direction[0] / v_norm
-                vy_norm = direction[1] / v_norm
-                bend_angle = -sign * arrow_length / bend_radius
-                t_x = 1 - np.cos(bend_angle)
-                t_y = np.sin(bend_angle)
-                v_x = -bend_radius * (vx_norm * t_y - vy_norm * t_x)
-                v_y = -bend_radius * (vx_norm * t_x + vy_norm * t_y)
-                tangent_angle = np.arctan2(direction[1], direction[0])
-                arrow.set_connectionstyle(
-                    patches.ConnectionStyle.Angle3(
-                        angleA=180 / np.pi * tangent_angle,
-                        angleB=180 / np.pi * (tangent_angle + bend_angle),
-                    )
-                )
-
-            else:
-                v_x = sign * arrow_length * direction[0]
-                v_y = sign * arrow_length * direction[1]
-
-            arrow.set_positions(pos, (pos[0] + v_x, pos[1] + v_y))
-            arrow.set_visible(True)
-            arrow.draw(event.renderer)
-
-        return _cb
-
-    def _volume(self, bounds: Bound) -> float:
-        """Returns object's volume within given bounds."""
-
-        volume = 1
-
-        for axis in range(3):
-            min_bound = max(self.bounds[0][axis], bounds[0][axis])
-            max_bound = min(self.bounds[1][axis], bounds[1][axis])
-
-            volume *= max_bound - min_bound
-
-        return volume
-
-    def _surface_area(self, bounds: Bound) -> float:
-        """Returns object's surface area within given bounds."""
-
-        min_bounds = list(self.bounds[0])
-        max_bounds = list(self.bounds[1])
-
-        in_bounds_factor = [2, 2, 2]
-        length = [0, 0, 0]
-
-        for axis in (0, 1, 2):
-            if min_bounds[axis] < bounds[0][axis]:
-                min_bounds[axis] = bounds[0][axis]
-                in_bounds_factor[axis] -= 1
-
-            if max_bounds[axis] > bounds[1][axis]:
-                max_bounds[axis] = bounds[1][axis]
-                in_bounds_factor[axis] -= 1
-
-            length[axis] = max_bounds[axis] - min_bounds[axis]
-
-        return (
-            length[0] * length[1] * in_bounds_factor[2]
-            + length[1] * length[2] * in_bounds_factor[0]
-            + length[2] * length[0] * in_bounds_factor[1]
-        )
-
     """ Autograd code """
+
+    @staticmethod
+    def _face_axes_for_paths(paths: list[PathType]) -> tuple[Axis, ...]:
+        """Normal axes of the faces that move along their normal for the traced paths.
+
+        Indexed ``center``/``size`` paths move only the faces normal to their axis; a
+        whole-tuple path or a translation moves all of them.
+        """
+        if all(len(path) > 1 for path in paths):
+            return tuple(sorted({path[1] for path in paths}))
+        return (0, 1, 2)
 
     def _make_adjoint_sample_sets(
         self, paths: list[PathType], ctx: SamplingContext, settings: GeometryAdjointSettings
     ) -> dict[PathType, SurfaceSampleSet]:
         """Generate face sample sets under canonical ``("faces", min_max_index, axis)`` keys.
 
-        All six faces are sampled whatever subset of paths is traced: every face is a
-        closest-point target of the collar (exterior stress sleeve) and carries tangential
-        surface velocity for the size and center parameters of the other axes. A face
-        outside the simulation domain or collapsed by clipping carries an explicit empty
-        set (zero gradient). The face sets serve both the ``center`` and ``size``
-        derivative paths.
+        A box that can touch PEC samples all six faces whatever subset of paths is traced:
+        every face is a closest-point target of the collar (exterior stress sleeve) and
+        carries tangential surface velocity for the size and center parameters of the
+        other axes. Otherwise forces are normal-only, so only the faces normal to a traced
+        axis contribute and only those are sampled. A face outside the simulation domain
+        or collapsed by clipping carries an explicit empty set (zero gradient). The face
+        sets serve both the ``center`` and ``size`` derivative paths.
         """
         from tidy3d.em.translate.sample_sets import SurfaceSampleSet
 
+        axes = range(3) if ctx.pec_contact else self._face_axes_for_paths(paths)
         sample_sets = {}
         for min_max_index in (0, 1):
-            for axis_normal in range(3):
+            for axis_normal in axes:
                 sample_set = self._make_face_sample_set(
                     min_max_index=min_max_index,
                     axis_normal=axis_normal,
@@ -818,7 +451,7 @@ class Box(SimplePlaneIntersection, Centered):
         expected_keys = {
             (_BOX_FACES, min_max_index, axis_normal)
             for min_max_index in (0, 1)
-            for axis_normal in range(3)
+            for axis_normal in self._face_axes_for_paths(paths)
         }
         missing = expected_keys - set(sample_sets)
         if missing:
@@ -829,7 +462,7 @@ class Box(SimplePlaneIntersection, Centered):
 
         vjp_center = np.zeros(3)
         vjp_size = np.zeros(3)
-        for key in sorted(expected_keys):
+        for key in sorted(sample_sets):
             sample_set = sample_sets[key]
             if sample_set.num_points == 0:
                 continue  # explicit zero contribution

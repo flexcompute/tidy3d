@@ -3,7 +3,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 import autograd.numpy as np
-from flexcompute.core._migration.em.numerical.raw import (
+from flexcompute.em.numerical.raw import (
     source_normalization as source_normalization_numerics,
 )
 from pydantic import Field
@@ -157,12 +157,39 @@ class AbstractFieldProjectionData(MonitorData):
         self, phase: np.ndarray, proj_distance: float
     ) -> AbstractFieldProjectionData:
         """Helper to apply the re-projection phase to a copied dataset."""
-        new_data = self.copy()
-        for field in new_data.field_components.values():
-            field.values *= phase
-            if "r" in self.coords.keys():
-                field["r"] = np.atleast_1d(proj_distance)
-        return new_data
+        # out-of-place, so components sharing one buffer are not scaled once per alias
+        fields = {name: field * phase for name, field in self.field_components.items()}
+        if "r" in self.coords.keys():
+            r = np.atleast_1d(proj_distance)
+            fields = {name: field.assign_coords(r=r) for name, field in fields.items()}
+        # flux and directivity read the radius from the monitor, so it must follow the fields
+        monitor = self.monitor.updated_copy(proj_distance=proj_distance)
+        return self.copy(deep=False, update={**fields, "monitor": monitor})
+
+    def _renormalize_far_fields(self, proj_distance: float) -> AbstractFieldProjectionData:
+        """Copy of this far-field data re-projected to ``proj_distance`` by a phase factor."""
+        if self.monitor and not self.monitor.far_field_approx:
+            raise DataError(
+                "Fields projected without invoking the far field approximation "
+                "cannot be re-projected to a new distance."
+            )
+
+        # the phase factor associated with the old distance must be removed
+        r = self.coords_spherical["r"][..., None]
+        old_phase = self.propagation_factor(
+            dist=r, k=self.k[None, None, None, :], is_2d_simulation=self.is_2d_simulation
+        )
+
+        # the phase factor associated with the new distance must be applied
+        new_phase = self.propagation_factor(
+            dist=proj_distance, k=self.k, is_2d_simulation=self.is_2d_simulation
+        )
+
+        # net phase
+        phase = new_phase[None, None, None, :] / old_phase
+
+        # compute updated fields and their coordinates
+        return self.make_renormalized_data(phase, proj_distance)
 
     def normalize(
         self, source_spectrum_fn: Callable[[float], complex]

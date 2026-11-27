@@ -1,15 +1,15 @@
-"""Adjoint surface sample-set contract types, owned by ``flexcompute.core._migration.em.schema``.
+"""Adjoint surface sample-set contract types, owned by ``flexcompute.em.schema``.
 
 The sample-set artifact is a client<->solver wire contract: the client generates
 and uploads it with the forward task, and the solver consumes it during adjoint
 postprocessing. To keep that contract single-source (no drifting public twin), the
-classes are defined once in ``flexcompute.core._migration.em.schema`` and re-exported here rather than
+classes are defined once in ``flexcompute.em.schema`` and re-exported here rather than
 translated into duplicate public models. This module is the owned translator
 boundary for the sample-set contract: the rest of the public package imports these
-names from here, never from ``flexcompute.core._migration.em.schema`` directly, and
+names from here, never from ``flexcompute.em.schema`` directly, and
 the functions below translate schema exceptions into public tidy3d exceptions.
 
-Import-time note: importing this module loads the ``flexcompute.core._migration.em.schema.tidy3d`` model
+Import-time note: importing this module loads the ``flexcompute.em.schema.tidy3d`` model
 tree (~1s). Modules loaded by ``import tidy3d`` must not import it at module
 level — use ``TYPE_CHECKING`` for annotations and function-local imports at
 runtime call sites. Modules in the lazily-loaded web tree may import it normally.
@@ -19,7 +19,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, TypeVar
 
-from flexcompute.core._migration.em.schema.tidy3d.components.autograd.sample_sets import (
+from flexcompute.data.arrays import CellDataArray, IndexedDataArray, PointDataArray
+from flexcompute.em.schema.tidy3d.components.autograd.sample_sets import (
     CircularCrossSectionMetadataBase,  # noqa: TC — runtime re-export consumed across the client package
     CircularCrossSectionSidewallAngleMetadata,
     CircularCrossSectionSidewallMetadata,
@@ -42,19 +43,14 @@ from flexcompute.core._migration.em.schema.tidy3d.components.autograd.sample_set
     encode_traced_keys,
     shape_paths_by_structure,
 )
-from flexcompute.core._migration.em.schema.tidy3d.components.autograd.sample_sets import (
+from flexcompute.em.schema.tidy3d.components.autograd.sample_sets import (
     circular_cross_section_metadata as _schema_circular_cross_section_metadata,
 )
-from flexcompute.core._migration.em.schema.tidy3d.components.autograd.sample_sets import (
+from flexcompute.em.schema.tidy3d.components.autograd.sample_sets import (
     sample_set_forces as _schema_sample_set_forces,
 )
-from flexcompute.core._migration.em.schema.tidy3d.components.autograd.sample_sets import (
+from flexcompute.em.schema.tidy3d.components.autograd.sample_sets import (
     typed_sample_set_metadata as _schema_typed_sample_set_metadata,
-)
-from flexcompute.core._migration.em.schema.tidy3d.components.data.data_array import (
-    CellDataArray,
-    IndexedDataArray,
-    PointDataArray,
 )
 
 # The schema package has its own exception hierarchy (an M0 copy); contract functions
@@ -62,7 +58,7 @@ from flexcompute.core._migration.em.schema.tidy3d.components.data.data_array imp
 # cannot catch as tidy3d.exceptions.AdjointError. The schema exception stays private
 # to this module: the boundary functions below translate it, so client code only
 # ever sees tidy3d exceptions.
-from flexcompute.core._migration.em.schema.tidy3d.exceptions import (
+from flexcompute.em.schema.tidy3d.exceptions import (
     AdjointError as _SchemaAdjointError,
 )
 
@@ -70,7 +66,7 @@ from tidy3d.exceptions import AdjointError
 
 if TYPE_CHECKING:
     import numpy as np
-    from flexcompute.core._migration.em.schema.tidy3d.components.autograd.sample_sets import (
+    from flexcompute.em.schema.tidy3d.components.autograd.sample_sets import (
         SampleSetMetadataType,
     )
 

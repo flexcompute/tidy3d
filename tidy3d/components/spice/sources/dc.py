@@ -23,7 +23,6 @@ from __future__ import annotations
 
 from typing import Literal
 
-import numpy as np
 from flexcompute.core.validation import raise_first_error
 from pydantic import Field, FiniteFloat, field_validator
 
@@ -35,13 +34,17 @@ from tidy3d.log import log
 
 class DCVoltageSource(Tidy3dBaseModel):
     """
-    DC voltage source in volts.
+    DC voltage source for a :class:`.VoltageBC`.
 
     Notes
     -----
-
-        This voltage refers to potential above the equivalent simulation ground. Currently, electrical ports
-        are not defined.
+    In a charge simulation an array of voltages sweeps the contact, and results are
+    reported at each voltage. The accelerated solver solves 0 V first, then the positive
+    voltages in increasing order, each from the previous solution. It then starts again from
+    the 0 V solution and solves the negative voltages by increasing magnitude. It solves and
+    reports an exactly repeated voltage once, and a voltage within 1e-7 V of zero as 0 V.
+    Repeated voltages draw a warning. Only one terminal may sweep. A conduction simulation
+    takes a single voltage.
 
     Examples
     --------
@@ -59,7 +62,7 @@ class DCVoltageSource(Tidy3dBaseModel):
 
     voltage: ArrayFloat1D = Field(
         title="Voltage",
-        description="DC voltage usually used as source in :class:`VoltageBC` boundary conditions.",
+        description="Contact voltage. In a charge simulation an array sweeps the contact.",
         json_schema_extra={"units": VOLT},
     )
 
@@ -71,10 +74,10 @@ class DCVoltageSource(Tidy3dBaseModel):
     @field_validator("voltage")
     @classmethod
     def check_voltage(cls, val: ArrayFloat1D) -> ArrayFloat1D:
-        from flexcompute.core._migration.spice.schema.sources import (
+        from flexcompute.spice.schema.sources import (
             DCVoltageSource as DCVoltageSourceSchema,
         )
-        from flexcompute.core._migration.spice.validation import validate_dc_voltage
+        from flexcompute.spice.validation import validate_dc_voltage
 
         source = DCVoltageSourceSchema.model_construct(voltage=val)
         raise_first_error(validate_dc_voltage(source), ValueError)
@@ -88,10 +91,10 @@ class DCVoltageSource(Tidy3dBaseModel):
         Uses tolerance-based comparison to handle floating-point representation
         differences (e.g., values from single vs double precision sources).
         """
-        from flexcompute.core._migration.spice.schema.sources import (
+        from flexcompute.spice.schema.sources import (
             DCVoltageSource as DCVoltageSourceSchema,
         )
-        from flexcompute.core._migration.spice.validation import validate_repeated_dc_voltage
+        from flexcompute.spice.validation import validate_repeated_dc_voltage
 
         source = DCVoltageSourceSchema.model_construct(voltage=val)
         for diagnostic in validate_repeated_dc_voltage(source):
@@ -101,19 +104,14 @@ class DCVoltageSource(Tidy3dBaseModel):
 
 class GroundVoltage(Tidy3dBaseModel):
     """
-    Ground voltage source (0V reference).
-
+    Ground voltage source, which holds its contact at 0 V.
 
     Notes
     -----
-    This source explicitly sets the ground reference (0V) for the simulation.
-    It is equivalent to :class:`DCVoltageSource(voltage=0)` but more explicit about
-    establishing the ground reference.
-
-    If no :class:`GroundVoltage` is specified, the smallest voltage among all
-    sources will be considered as the ground reference. Note that the boundary
-    conditions defined using a voltage array will be ignored during this
-    process and cannot be used as a default ground.
+    The accelerated solver applies every source voltage as given, so ``GroundVoltage()`` is
+    equivalent to ``DCVoltageSource(voltage=0)``. Without a :class:`GroundVoltage`, the legacy
+    solver shifts all voltages so that the smallest single-valued source voltage becomes 0 V.
+    Voltage arrays do not take part in this choice.
 
     Example
     -------
@@ -125,14 +123,14 @@ class GroundVoltage(Tidy3dBaseModel):
 
 class DCCurrentSource(Tidy3dBaseModel):
     """
-    DC current source in amperes.
+    DC current source for a :class:`.CurrentBC`.
 
     Notes
     -----
-
-        In charge simulations it also accepts an array of currents. In this
-        case, a solution for each of these currents will be computed, each one
-        starting from the solution of the previous one.
+    The current is positive into the device and, in 2D, per micron of device depth. An
+    array of currents sweeps the terminal, in the order described on
+    :class:`.CurrentBC`, and an exactly repeated current is solved and reported once.
+    Current sources are supported only in charge simulations on the accelerated solver.
 
     Example
     -------
@@ -150,21 +148,23 @@ class DCCurrentSource(Tidy3dBaseModel):
 
     current: FiniteFloat | ArrayFloat1D = Field(
         title="Current",
-        description="DC current usually used as source in :class:`CurrentBC` boundary "
-        "conditions. An array sweeps the current.",
+        description="Terminal current, in A/um in 2D. An array sweeps the current.",
         json_schema_extra={"units": AMP},
     )
 
+    # Stays a field adapter, as the voltage adapters above do, so a current error reports together
+    # with other field errors: the construction path runs only after every field is valid.
     @field_validator("current")
     @classmethod
     def check_current(cls, val: float | ArrayFloat1D) -> float | ArrayFloat1D:
         """Reject non-finite and empty current arrays; a scalar is finite by type."""
-        if np.ndim(val) == 0:
-            return val
-        if np.size(val) == 0:
-            raise ValueError("'current' cannot be an empty array.")
-        if not np.all(np.isfinite(val)):
-            raise ValueError(f"Currents must be finite. Currently current={val}.")
+        from flexcompute.spice.schema.sources import (
+            DCCurrentSource as DCCurrentSourceSchema,
+        )
+        from flexcompute.spice.validation import validate_dc_current
+
+        source = DCCurrentSourceSchema.model_construct(current=val)
+        raise_first_error(validate_dc_current(source), ValueError)
         return val
 
     # TODO: This should have always been in the field above but was introduced wrongly as a

@@ -1,4 +1,4 @@
-"""Defines heat material specifications"""
+"""Defines charge boundary conditions."""
 
 from __future__ import annotations
 
@@ -17,166 +17,163 @@ ContactModelType = Literal["ohmic", "schottky_mott"]
 
 class VoltageBC(HeatChargeBC):
     """
-    Constant electric potential (voltage) :math:`= \\text{V}` boundary condition.
-    Sets a potential at the specified boundary.
+    Contact held at a prescribed voltage.
 
     Notes
     -----
 
-        In charge simulations it also accepts an array of voltages.
-        In this case, a solution for each of these voltages will
-        be computed.
+        In a charge simulation the source may hold an array of voltages, which sweeps the
+        contact. A solution is computed for each voltage. A conduction simulation takes one
+        voltage per contact.
 
-        A Schottky contact can be enabled by setting ``model="schottky_mott"``,
-        which uses the Schottky-Mott rule together with Richardson-Dushman
-        thermionic emission. The default ``model="ohmic"`` keeps the ohmic
-        contact behavior.
+        The default ``model="ohmic"`` holds the semiconductor at the contact in charge-neutral
+        equilibrium, with both quasi-Fermi potentials at the applied voltage.
 
-        Place a Schottky contact on the metal structure's
-        :class:`.StructureBoundary` (the contact may span semiconductor and
-        insulator faces of the metal, e.g. under an oxide cladding) or on a
-        :class:`.StructureStructureInterface` between the metal and the
-        semiconductor. A single Schottky contact must touch exactly one
-        semiconductor medium.
+        ``model="schottky_mott"`` makes a Schottky contact. The electron barrier follows the
+        Schottky-Mott rule [1]_ [2]_, :math:`\\phi_{Bn} = W - \\chi`, from the ``work_function``
+        :math:`W` of the metal and the ``electron_affinity`` :math:`\\chi` of the semiconductor.
+        The hole barrier is :math:`\\phi_{Bp} = E_g - \\phi_{Bn}`. Carriers cross the contact by
+        thermionic emission [3]_. The electron flux into the metal is
+        :math:`v_n (n - n_0)`, with :math:`n_0 = N_c \\exp(-\\phi_{Bn} / k_B T)` and
+        :math:`v_n = A_n^* T^2 / (q N_c)`, and the hole flux is :math:`v_p (p - p_0)`, with
+        :math:`p_0 = N_v \\exp(-\\phi_{Bp} / k_B T)` and :math:`v_p = A_p^* T^2 / (q N_v)`.
+        With Fermi-Dirac statistics :math:`n_0` and :math:`p_0` use the Fermi-Dirac integral of
+        order 1/2. Band-gap narrowing at the contact lowers each barrier by half the narrowing.
 
-        A contact whose faces all lie on an insulator -- a gate over an
-        oxide -- takes its potential reference from the metal work function
-        :math:`W`. Place it on the gate metal's
-        :class:`.StructureBoundary` or on the
-        :class:`.StructureStructureInterface` between the metal and the
-        insulator, with ``work_function`` set on the metal's
-        :class:`.ChargeConductorMedium`. The contacted face must adjoin a metal
-        carrying that property. The potential is then
-        referenced to the vacuum level, so every :class:`.SemiconductorMedium`
-        in the simulation must also carry ``electron_affinity`` -- without it
-        the bands sit at an arbitrary offset from the gate and the flat-band
-        voltage is wrong by whole volts. Reported potentials are measured
-        against the electron affinity :math:`\\chi_\\mathrm{ref}` of the
-        reference semiconductor, so a monitor reads
-        :math:`V - (W - \\chi_\\mathrm{ref})` on the gate face. The reference
-        semiconductor is the background ``medium`` when it is a
-        :class:`.SemiconductorMedium`, and otherwise the first semiconductor
-        structure in priority order, which is the lowest-priority one (with no
-        ``priority`` set, the first one listed in ``structures``); with one
-        semiconductor material it is
-        simply that material's :math:`\\chi`. Any ``VoltageBC`` with a face on
-        an insulator -- a gate, or an ohmic or Schottky contact whose metal is
-        clad by an insulator -- is supported only by the accelerated charge
-        solver, because only it references such a face to the metal work
-        function.
+        A Schottky contact requires ``work_function`` on the metal its placement names, and
+        ``electron_affinity``, ``richardson_electron`` and ``richardson_hole`` on the
+        semiconductor it touches. :math:`\\phi_{Bn}` must be positive and smaller than
+        :math:`E_g` at the lattice temperature of the contact. The contact must touch exactly one :class:`.SemiconductorMedium`. Its
+        placement must name the metal, for example with the metal structure's
+        :class:`.StructureBoundary`, and a :class:`.SimulationBoundary` or
+        :class:`.StructureSimulationBoundary` placement is rejected. A Schottky contact cannot
+        share its placement with a :class:`.SurfaceRecombinationBC`. It works with voltage
+        sweeps, small-signal analyses and Fermi-Dirac statistics.
 
-        Every ``VoltageBC`` made on one :class:`.ChargeConductorMedium`
-        structure is one terminal: the sweep, the AC drive and the reported
-        terminal current cover all of its faces together, across zones and
-        across several ``boundary_spec`` entries. Two entries naming one metal
-        must therefore agree on their source.
+        A contact whose faces all lie on insulators is a gate. A gate requires ``work_function``
+        on its metal and ``electron_affinity`` on every :class:`.SemiconductorMedium` of the
+        simulation. Potentials are reported relative to the electron affinity
+        :math:`\\chi_\\mathrm{ref}` of a reference semiconductor, so the gate face sits at
+        :math:`V - (W - \\chi_\\mathrm{ref})`. The reference semiconductor is the background
+        ``medium`` if it is a :class:`.SemiconductorMedium`. Otherwise it is the semiconductor
+        structure with the lowest priority, and among equal priorities the first one in
+        ``structures``.
 
-        Contact faces that meet at a point must prescribe the same electric
-        potential there. Touching terminals must also have compatible
-        small-signal drives; separate their boundaries to bias them independently.
+        All ``VoltageBC`` entries on one :class:`.ChargeConductorMedium` structure must share
+        one source. On the accelerated solver they form one terminal, whose sweep, small-signal
+        drive and reported current cover all of its faces. Contact faces that touch must
+        prescribe the same potential at their shared points and compatible small-signal
+        drives.
+
+        The legacy solver, selected with ``use_accelerated_solver=False``, supports only ohmic
+        contacts whose faces all lie on semiconductors. It rejects Schottky contacts, any
+        ``VoltageBC`` with a face on an insulator, and a swept or small-signal terminal named
+        by several ``boundary_spec`` entries.
 
     Example
     -------
     >>> import tidy3d as td
     >>> voltage_source = td.DCVoltageSource(voltage=1)
     >>> voltage_bc = td.VoltageBC(source=voltage_source)
+
+    References
+    ----------
+        .. [1] W. Schottky, "Halbleitertheorie der Sperrschicht," Naturwissenschaften 26(52),
+               843 (1938). DOI: 10.1007/BF01774216.
+        .. [2] N. F. Mott, "Note on the contact between a metal and an insulator or
+               semi-conductor," Math. Proc. Cambridge Philos. Soc. 34(4), 568-572 (1938).
+               DOI: 10.1017/S0305004100020570.
+        .. [3] C. R. Crowell and S. M. Sze, "Current transport in metal-semiconductor
+               barriers," Solid-State Electron. 9(11-12), 1035-1048 (1966).
+               DOI: 10.1016/0038-1101(66)90127-4.
     """
 
     source: VoltageSourceType = Field(
         discriminator=TYPE_TAG_STR,
         title="Voltage",
-        description="Electric potential to be applied at the specified boundary.",
+        description="Voltage applied to the contact: a :class:`.DCVoltageSource`, "
+        ":class:`.SSACVoltageSource` or :class:`.GroundVoltage`.",
         json_schema_extra={"units": VOLT},
     )
 
     model: ContactModelType = Field(
         default="ohmic",
         title="Contact model",
-        description='Contact model. ``"ohmic"`` (default) is the ohmic '
-        'contact path. ``"schottky_mott"`` enables the Schottky-Mott + '
-        "Richardson-Dushman thermionic contact and requires ``work_function`` "
-        "on the adjacent :class:`.ChargeConductorMedium` plus "
-        "``electron_affinity``, ``richardson_electron``, ``richardson_hole`` on "
-        "the adjacent :class:`.SemiconductorMedium`.",
+        description='Contact model, ``"ohmic"`` (default) or ``"schottky_mott"``. A Schottky '
+        "contact requires ``work_function`` on the :class:`.ChargeConductorMedium` its placement "
+        "names, and ``electron_affinity``, ``richardson_electron`` and ``richardson_hole`` on "
+        "the :class:`.SemiconductorMedium` it touches. Schottky contacts are supported only by "
+        "the accelerated solver.",
     )
 
 
 class CurrentBC(HeatChargeBC):
-    """Drive a contact with a prescribed total current and solve its potential.
+    """Contact driven by a prescribed terminal current, whose potential is solved for.
 
-    Current is positive into the device and, in 2D, is per micron of device
-    depth. With ``symmetry`` on the simulation, the accelerated charge solver
-    takes it as the current of the whole device, not of the simulated portion.
-    All faces of one :class:`.ChargeConductorMedium` form one terminal.
-    Several terminals may be current-driven. At least one :class:`.VoltageBC`
-    must provide the potential reference, and terminals joined through
-    semiconductor regions must include a voltage-driven one. The exception is a
-    terminal that is the only contact on its semiconductor regions: with
-    ``current=0`` it floats, and its potential is then set by where the
-    simulation starts rather than by the device. A floating terminal must be
-    the only current-driven terminal of the simulation and is not supported in
-    a small-signal analysis. A nonzero current needs a semiconductor path to
-    another contact that crosses no :class:`.InsulatingBC`, since no steady
-    state can carry it otherwise. A contact reaching only an insulator is a
-    gate and is rejected, including at ``current=0``; drive a gate with
-    :class:`.VoltageBC`. Supported only by the accelerated charge solver; not
-    supported for a conduction simulation, where :class:`.VoltageBC` should be
-    used instead.
+    Notes
+    -----
 
-    The contact is ohmic by default. ``model="schottky_mott"`` makes it a
-    Schottky contact, with the same requirements as on :class:`.VoltageBC`. A
-    :class:`.SurfaceRecombinationBC` may share the placement of an ohmic
-    current-driven contact, as it may share that of a :class:`.VoltageBC`. An
-    ohmic current-driven contact without a :class:`.SurfaceRecombinationBC`
-    may reach a heterojunction interface; a Schottky contact or one sharing its
-    placement with a :class:`.SurfaceRecombinationBC` may not.
+        The current is positive into the device. In 2D it is per micron of device depth. With
+        ``symmetry``, it is the current of the whole device, not of the simulated part.
 
-    An array of currents sweeps the terminal. The currents are solved in the
-    order of a voltage sweep: zero first, then the positive currents in
-    increasing order, then the negative ones by increasing magnitude, each
-    starting from the solution of the previous one. At most one
-    ``boundary_spec`` entry may sweep, by a voltage array or a current array,
-    and every terminal a swept ``CurrentBC`` entry names carries the swept
-    current. The current-voltage data of a current sweep are indexed by the
-    solved potential of a swept terminal, which need not increase with the
-    current. Without a sweep, the reported current-voltage point is that of
-    the first current-driven terminal in ``boundary_spec``, at its solved
-    potential.
+        All faces of one :class:`.ChargeConductorMedium` structure form one terminal. Several
+        terminals may be current-driven, but at least one :class:`.VoltageBC` must fix the
+        potential, and terminals joined through semiconductor regions must include a
+        voltage-driven one. A nonzero current needs a path through semiconductor, not blocked
+        by an :class:`.InsulatingBC`, to another contact. A terminal with zero current that is
+        the only contact on its semiconductor regions floats, and its potential depends on
+        where the solution starts. A floating terminal must be the only current-driven
+        terminal, and it is rejected in a small-signal analysis. A contact that reaches only
+        insulators is a gate and must be driven by a :class:`.VoltageBC`.
 
-    In a small-signal analysis a current-driven terminal is an open circuit:
-    its potential follows the small-signal drive while its current stays at
-    the prescribed value. With a current sweep the small-signal analysis runs
-    at the last entry of ``current``, and ``at_voltages`` is not supported.
+        The contact is ohmic by default. ``model="schottky_mott"`` makes it a Schottky contact,
+        with the same model and requirements as on :class:`.VoltageBC`. A
+        :class:`.SurfaceRecombinationBC` may share the placement of an ohmic contact. A
+        Schottky contact, or a contact that shares its placement with a
+        :class:`.SurfaceRecombinationBC`, cannot reach a heterojunction interface.
 
-    If the device's current-voltage curve passes through the requested current
-    at more than one voltage (for example, a negative differential resistance
-    region), the voltage this boundary condition settles on depends on where
-    the simulation starts, not only on the requested current. A current sweep
-    starts each point from the previous one, so closely spaced currents follow
-    one branch of the curve.
+        An array of currents sweeps the terminal. The sweep solves zero current first, then
+        the positive currents in increasing order, each from the previous solution. It then
+        starts again from the zero-current solution and solves the negative currents by
+        increasing magnitude. Only one terminal may sweep, by a voltage or a current array.
+        The current-voltage data of a current sweep are indexed by the solved potential of the
+        swept terminal, which need not increase with the current. Without any sweep, the
+        current-voltage data hold one point, the current and solved potential of the first
+        current-driven terminal in ``boundary_spec``.
+
+        In a small-signal analysis a current-driven terminal is an open circuit. Its potential
+        follows the small-signal drive and its current stays at the prescribed value. With a
+        current sweep, the small-signal analysis runs at the last entry of ``current``, and
+        ``at_voltages`` is not supported.
+
+        Where the current-voltage curve passes through the requested current at more than one
+        voltage, as in a region of negative differential resistance, the solution depends on
+        where it starts. Closely spaced currents in a sweep follow one branch of the curve.
+
+        ``CurrentBC`` is supported only in charge simulations on the accelerated solver.
 
     Example
     -------
     >>> import tidy3d as td
     >>> current_source = td.DCCurrentSource(current=1e-3)
-    >>> current_bc = CurrentBC(source=current_source)
+    >>> current_bc = td.CurrentBC(source=current_source)
     """
 
     source: CurrentSourceType = Field(
         title="Current Source",
-        description="Total current through this terminal, positive into the device and, in 2D, per micron of device depth. With ``symmetry`` on the simulation, it is the current of the whole device, not of the simulated portion.",
+        description="Total current through this terminal, a :class:`.DCCurrentSource`. It is "
+        "positive into the device and, in 2D, per micron of device depth. With ``symmetry``, it "
+        "is the current of the whole device, not of the simulated part.",
         json_schema_extra={"units": AMP},
     )
 
     model: ContactModelType = Field(
         default="ohmic",
         title="Contact model",
-        description='Contact model. ``"ohmic"`` (default) is the ohmic '
-        'contact path. ``"schottky_mott"`` enables the Schottky-Mott + '
-        "Richardson-Dushman thermionic contact and requires ``work_function`` "
-        "on the adjacent :class:`.ChargeConductorMedium` plus "
-        "``electron_affinity``, ``richardson_electron``, ``richardson_hole`` on "
-        "the adjacent :class:`.SemiconductorMedium`.",
+        description='Contact model, ``"ohmic"`` (default) or ``"schottky_mott"``. A Schottky '
+        "contact requires ``work_function`` on the :class:`.ChargeConductorMedium` its placement "
+        "names, and ``electron_affinity``, ``richardson_electron`` and ``richardson_hole`` on "
+        "the :class:`.SemiconductorMedium` it touches.",
     )
 
 
@@ -186,13 +183,15 @@ class InsulatingBC(HeatChargeBC):
     Notes
     -----
 
-        Ensures the electric potential to the normal :math:`\\nabla \\psi \\cdot \\mathbf{n}  = 0` as well as the
-        surface recombination current density :math:`J_s = \\mathbf{J} \\cdot \\mathbf{n} = 0` are set to zero where
-        the current density is :math:`\\mathbf{J}` and the normal vector is :math:`\\mathbf{n}`
+        Sets zero normal electric field and zero normal current,
+        :math:`\\nabla \\psi \\cdot \\mathbf{n} = 0` and :math:`\\mathbf{J} \\cdot \\mathbf{n} = 0`,
+        with :math:`\\mathbf{n}` the normal to the boundary. On a :class:`.ChargeConductorMedium`
+        that touches a semiconductor, it keeps the metal from forming a contact.
 
         On a face that also carries a :class:`.VoltageBC` or :class:`.CurrentBC`, the contact
-        wins whatever the order in ``boundary_spec``, unless the placement of this condition
-        names the contact's metal structure or medium; then the later entry wins.
+        takes precedence whatever the order in ``boundary_spec``. If the placement of this
+        condition names the contact's metal structure or medium, the later entry takes
+        precedence instead.
 
     Example
     -------
@@ -201,12 +200,12 @@ class InsulatingBC(HeatChargeBC):
 
 
 class SurfaceRecombinationBC(HeatChargeBC):
-    """Surface recombination at a semiconductor boundary or zone interface.
+    """Surface recombination at a semiconductor surface or interface.
 
     Notes
     -----
 
-        Adds a Robin-type recombination flux to the carrier continuity equations,
+        Adds a recombination flux to the carrier continuity equations at the boundary,
 
         .. math::
 
@@ -214,27 +213,30 @@ class SurfaceRecombinationBC(HeatChargeBC):
            \\qquad
            \\mathbf{J}_p \\cdot \\hat{\\mathbf{n}} = +q\\,R_s(n,p),
 
-        The kinetic kernel :math:`R_s(n,p)` is supplied by ``model``. A
-        separate :class:`VoltageBC` may share the same contact face; in that
-        composition the contact pins the potential and this BC supplies the
-        finite surface-recombination carrier exchange.
+        with :math:`\\hat{\\mathbf{n}}` the outward normal of the semiconductor and the rate
+        :math:`R_s` [cm^-2 s^-1] given by ``model``. The interface traps carry no charge. Only
+        ``Q_f`` adds a sheet charge to the Poisson equation.
 
-        The condition may also be placed on an interface between two materials
-        that both take part in the charge simulation, such as a
-        semiconductor/insulator interface (for example Si/SiO2), or a junction
-        between two differently doped regions of the same material, as at a
-        regrowth or wafer-bonded interface. There the interface keeps its
-        material continuity and the recombination applies on the semiconductor
-        side. An interface with no :class:`SemiconductorMedium` on either side
-        is rejected, since it has no carriers to recombine.
+        The condition may be placed on a free semiconductor surface, on an interface between a
+        semiconductor and an insulator, or on a junction between two regions of the same
+        semiconductor material, such as a regrowth or wafer-bonded interface. An interface with
+        no :class:`SemiconductorMedium` on either side is rejected. These placements take
+        :class:`SurfaceShockleyReedHallRecombination`. A heterojunction, where the two
+        semiconductors differ in ``N_c``, ``N_v``, ``E_g`` or ``electron_affinity``, takes
+        :class:`HeterojunctionSurfaceShockleyReedHallRecombination` instead, placed with a
+        :class:`StructureStructureInterface` or a :class:`MediumMediumInterface` that names its
+        two sides.
 
-        Free surfaces, semiconductor/insulator interfaces and same-material
-        junctions take :class:`SurfaceShockleyReedHallRecombination`. A
-        heterojunction (semiconductors differing in ``N_c``, ``N_v``, ``E_g`` or
-        ``electron_affinity``) takes
-        :class:`HeterojunctionSurfaceShockleyReedHallRecombination` instead,
-        placed with a :class:`StructureStructureInterface` or a
-        :class:`MediumMediumInterface` that names its two sides.
+        The condition may also share the placement of an ohmic :class:`VoltageBC` or
+        :class:`CurrentBC`. The majority carrier then keeps its equilibrium value at the contact,
+        and the minority carrier flows into the metal at the rate :math:`S (c - c_0)`, with
+        :math:`c` its density, :math:`c_0` its equilibrium density and :math:`S` its velocity,
+        ``S_n`` for electrons and ``S_p`` for holes. On a contact, the model must be a
+        :class:`SurfaceShockleyReedHallRecombination` without ``field_enhancement``, and ``Q_f``
+        must be zero. The condition cannot share a placement with a Schottky contact, an
+        :class:`InsulatingBC` or another ``SurfaceRecombinationBC``.
+
+        ``SurfaceRecombinationBC`` is supported only by the accelerated solver.
 
     Example
     -------
@@ -248,16 +250,17 @@ class SurfaceRecombinationBC(HeatChargeBC):
     model: SurfaceRecombinationModelType = Field(
         ...,
         title="Surface recombination model",
-        description="Kinetic recombination model.",
+        description="Surface recombination model: a :class:`.SurfaceShockleyReedHallRecombination` "
+        "or a :class:`.HeterojunctionSurfaceShockleyReedHallRecombination`.",
         discriminator=TYPE_TAG_STR,
     )
 
     Q_f: float = Field(
         default=0.0,
         title="Fixed interface sheet charge density",
-        description="Signed fixed interface sheet charge density "
-        "[C/cm^2]. Negative values (e.g. for Al2O3 on Si) attract holes "
-        "and deplete electrons at the interface (field-effect "
-        "passivation); positive values do the inverse.",
+        description="Signed fixed sheet charge density at the interface, added to the Poisson "
+        "equation. A negative charge, such as that of Al2O3 on Si, attracts holes and repels "
+        "electrons. It must be zero on a placement shared with a :class:`.VoltageBC` or "
+        ":class:`.CurrentBC`.",
         json_schema_extra={"units": "C/cm^2"},
     )

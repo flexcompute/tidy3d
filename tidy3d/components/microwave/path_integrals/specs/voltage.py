@@ -12,11 +12,7 @@ from tidy3d.components.microwave.path_integrals.specs.base import (
     AxisAlignedPathIntegralSpec,
     Custom2DPathIntegralSpec,
 )
-from tidy3d.components.microwave.path_integrals.viz import (
-    plot_params_voltage_minus,
-    plot_params_voltage_path,
-    plot_params_voltage_plus,
-)
+from tidy3d.components.microwave.path_integrals.viz import plot_voltage_path
 from tidy3d.components.types import ArrayFloat2D
 from tidy3d.components.types.base import Direction
 from tidy3d.components.viz import add_ax_if_none
@@ -133,26 +129,7 @@ class AxisAlignedVoltageIntegralSpec(AxisAlignedPathIntegralSpec):
             return ax
 
         (xs, ys) = self._vertices_2D(axis)
-        # Plot the path
-        plot_params = plot_params_voltage_path.include_kwargs(**path_kwargs)
-        plot_kwargs = plot_params.to_kwargs()
-        if plot_markers:
-            ax.plot(xs, ys, markevery=[0, -1], **plot_kwargs)
-        else:
-            # Plot without markers
-            ax.plot(xs, ys, **{**plot_kwargs, "marker": ""})
-
-        # Plot special end points
-        if plot_markers:
-            end_kwargs = plot_params_voltage_plus.include_kwargs(**path_kwargs).to_kwargs()
-            start_kwargs = plot_params_voltage_minus.include_kwargs(**path_kwargs).to_kwargs()
-
-            if self.sign == "-":
-                start_kwargs, end_kwargs = end_kwargs, start_kwargs
-
-            ax.plot(xs[0], ys[0], **start_kwargs)
-            ax.plot(xs[1], ys[1], **end_kwargs)
-        return ax
+        return plot_voltage_path(ax, xs, ys, plot_markers, path_kwargs, flip=self.sign == "-")
 
 
 class Custom2DVoltageIntegralSpec(Custom2DPathIntegralSpec):
@@ -216,21 +193,6 @@ class Custom2DVoltageIntegralSpec(Custom2DPathIntegralSpec):
         if axis != self.main_axis or not np.isclose(position, self.position, rtol=fp_eps):
             return ax
 
-        plot_params = plot_params_voltage_path.include_kwargs(**path_kwargs)
-        plot_kwargs = plot_params.to_kwargs()
         xs = self.vertices[:, 0]
         ys = self.vertices[:, 1]
-        if plot_markers:
-            ax.plot(xs, ys, markevery=[0, -1], **plot_kwargs)
-        else:
-            # Plot without markers
-            ax.plot(xs, ys, **{**plot_kwargs, "marker": ""})
-
-        # Plot special end points
-        if plot_markers:
-            end_kwargs = plot_params_voltage_plus.include_kwargs(**path_kwargs).to_kwargs()
-            start_kwargs = plot_params_voltage_minus.include_kwargs(**path_kwargs).to_kwargs()
-            ax.plot(xs[0], ys[0], **start_kwargs)
-            ax.plot(xs[-1], ys[-1], **end_kwargs)
-
-        return ax
+        return plot_voltage_path(ax, xs, ys, plot_markers, path_kwargs)

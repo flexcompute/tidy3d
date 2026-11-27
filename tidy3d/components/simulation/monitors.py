@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 import autograd.numpy as np
-from flexcompute.core._migration.em.material.medium.comparison import optical_medium_key
+from flexcompute.em.material.medium.comparison import optical_medium_key
 
 from tidy3d.components.base import cached_property
 from tidy3d.components.data.point_cloud import (
@@ -19,21 +19,15 @@ from tidy3d.components.diffraction import (
 )
 from tidy3d.components.geometry.base import Box
 from tidy3d.components.monitor import (
-    AuxFieldTimeMonitor,
     DiffractionMonitor,
     DipoleEmissionMonitor,
-    FieldStructureTimeMonitor,
-    FieldTimeMonitor,
     PointCloudFieldMonitor,
     PointCloudPermittivityMonitor,
     SurfaceIntegrationMonitor,
-    TimeMonitor,
 )
 from tidy3d.components.scene import Scene
 from tidy3d.components.structure import _require_public_optical_medium
-from tidy3d.config import config
 from tidy3d.exceptions import SetupError
-from tidy3d.log import log
 
 if TYPE_CHECKING:
     from tidy3d.components.grid.grid import Coords1D
@@ -42,8 +36,6 @@ if TYPE_CHECKING:
     from tidy3d.components.structure import Structure
     from tidy3d.components.types import Coordinate
     from tidy3d.components.types.monitor import MonitorType
-
-from . import constants
 
 
 def _monitor_num_cells(self: Any, monitor: Monitor) -> int:
@@ -78,22 +70,6 @@ def _monitor_num_cells(self: Any, monitor: Monitor) -> int:
     if isinstance(monitor, SurfaceIntegrationMonitor):
         return sum(num_cells_in_monitor(mnt) for mnt in monitor.integration_surfaces)
     return num_cells_in_monitor(monitor)
-
-
-def _validate_record_in_pml_unsupported(self: Any) -> None:
-    """Error on ``record_in_pml=False`` in simulation types whose monitor data does not come
-    from the FDTD solver, for which the truncation is not implemented."""
-    for index, monitor in enumerate(self.monitors):
-        if not getattr(monitor, "record_in_pml", True):
-            self._raise_validation_error_at_loc(
-                f"'record_in_pml=False' is not supported in '{type(self).__name__}' "
-                f"(monitor '{monitor.name}').",
-                "monitors",
-                index,
-                "record_in_pml",
-            )
-
-    return self
 
 
 @classmethod
@@ -183,88 +159,6 @@ def _projection_monitor_media_on_plane(
     return mediums
 
 
-def _validate_monitor_size(self: Any) -> None:
-    """Ensures the monitors aren't storing too much data before simulation is uploaded."""
-
-    if config.simulation.skip_size_checks:
-        return
-
-    total_size_gb = 0
-    with log as consolidated_logger:
-        datas = self.monitors_data_size
-        for monitor_ind, (monitor_name, monitor_size) in enumerate(datas.items()):
-            monitor_size_gb = monitor_size / 1e9
-            if monitor_size_gb > constants.WARN_MONITOR_DATA_SIZE_GB:
-                consolidated_logger.warning(
-                    f"Estimated storage of {self._monitor_validation_label(monitor_name)} "
-                    f"is {monitor_size_gb:1.2f}GB. "
-                    "Consider making it smaller, using fewer frequencies, or spatial or "
-                    "temporal downsampling using 'interval_space' and 'interval', respectively.",
-                    custom_loc=[
-                        "monitors",
-                        self._monitor_validation_index(
-                            monitor_name=monitor_name, fallback_index=monitor_ind
-                        ),
-                    ],
-                )
-
-            total_size_gb += monitor_size_gb
-
-    if total_size_gb > constants.MAX_SIMULATION_DATA_SIZE_GB:
-        raise SetupError(
-            f"Simulation's monitors have {total_size_gb:.2f}GB of estimated storage, "
-            f"a maximum of {constants.MAX_SIMULATION_DATA_SIZE_GB:.2f}GB are allowed."
-        )
-
-    # Some monitors store much less data than what is needed internally. Make sure that the
-    # internal storage also does not exceed the limit.
-    for monitor_ind, monitor in enumerate(self.monitors):
-        num_cells = self._monitor_num_cells(monitor)
-        # intermediate storage needed, in GB
-        solver_data = monitor._storage_size_solver(num_cells=num_cells, tmesh=self.tmesh) / 1e9
-        if (
-            isinstance(monitor, (PointCloudFieldMonitor, PointCloudPermittivityMonitor))
-            and self.precision == "double"
-        ):
-            solver_data *= 2
-        if solver_data > constants.MAX_MONITOR_INTERNAL_DATA_SIZE_GB:
-            self._raise_validation_error_at_loc(
-                f"Estimated internal storage of {self._monitor_validation_label(monitor)} is "
-                f"{solver_data:1.2f}GB, which is larger than the maximum allowed "
-                f"{constants.MAX_MONITOR_INTERNAL_DATA_SIZE_GB:.2f}GB. Consider making it smaller, "
-                "using fewer frequencies, or spatial or temporal downsampling using "
-                "'interval_space' and 'interval', respectively.",
-                "monitors",
-                self._monitor_validation_index(
-                    monitor_name=monitor.name, fallback_index=monitor_ind
-                ),
-            )
-
-
-def _validate_time_monitors_num_steps(self: Any) -> None:
-    """Raise an error if non-0D time monitors have too many time steps."""
-    if config.simulation.skip_size_checks:
-        return
-
-    for monitor in self.monitors:
-        if (
-            not isinstance(
-                monitor, FieldTimeMonitor | FieldStructureTimeMonitor | AuxFieldTimeMonitor
-            )
-            or len(monitor.zero_dims) == 3
-        ):
-            continue
-        num_time_steps = monitor.num_steps(self.tmesh)
-        if num_time_steps > constants.MAX_TIME_MONITOR_STEPS:
-            raise SetupError(
-                f"Time monitor '{monitor.name}' records at {num_time_steps} time steps, which "
-                f"is larger than the maximum allowed value of {constants.MAX_TIME_MONITOR_STEPS} when "
-                "the monitor is not zero-dimensional. Change the geometry to a point monitor, "
-                "or use 'start', 'stop', and 'interval' to reduce the number of time steps "
-                "at which the monitor stores data."
-            )
-
-
 def _monitors_data_size(self: Any, tmesh: Coords1D) -> dict[str, float]:
     """Map monitor names to estimated storage sizes for a resolved time mesh."""
     data_size = {}
@@ -294,25 +188,20 @@ def monitors_data_size(self: Any) -> dict[str, float]:
     return self._monitors_data_size(self.tmesh)
 
 
-def _validate_datasets_not_none(self: Any) -> None:
-    """Ensures that all custom datasets are defined."""
-    if any(dataset is None for dataset in self.custom_datasets):
-        raise SetupError(
-            "Data for a custom data component is missing. This can happen for example if the "
-            "Simulation has been loaded from json. To save and load simulations with custom "
-            "data, use hdf5 format instead."
+def _monitor_media(self: Any, monitor: MonitorType) -> set[MediumType3D]:
+    """Media of the structures the given monitor intersects, as stored on them: protected
+    references stay unresolved. Empty when the monitor lies in the background medium."""
+    # a box monitor is tested itself so that its ``exclude_surfaces`` still apply
+    test_object = monitor if isinstance(monitor, Box) else monitor.geometry
+    sim_box = Box(center=self.center, size=self.size)
+    if test_object.size.count(0.0) == 2 and sim_box.size.count(0.0) == 1:
+        # a line monitor in a 2D simulation is a surface within the simulation plane
+        return self._projection_monitor_media_on_plane(
+            test_object=test_object.to_static(),
+            plane=sim_box,
+            structures=[structure.to_static() for structure in self.structures],
         )
-
-
-def _warn_time_monitors_outside_run_time(self: Any) -> None:
-    """Warn if time monitors start after the simulation run_time."""
-    with log as consolidated_logger:
-        for monitor in self.monitors:
-            if isinstance(monitor, TimeMonitor) and monitor.start > self._run_time:
-                consolidated_logger.warning(
-                    f"Monitor {monitor.name} has a start time {monitor.start:1.2e}s exceeding"
-                    f"the simulation run time {self._run_time:1.2e}s. No data will be recorded."
-                )
+    return Scene.intersecting_media(test_object, self.structures)
 
 
 def monitor_medium(self: Any, monitor: MonitorType) -> AbstractMedium:
@@ -328,12 +217,7 @@ def monitor_medium(self: Any, monitor: MonitorType) -> AbstractMedium:
     :class:`.AbstractMedium`
         Medium associated with the given :class:`.Monitor`.
     """
-    # a box monitor is tested itself so that its ``exclude_surfaces`` still apply
-    test_object = monitor if isinstance(monitor, Box) else monitor.geometry
-    medium_set = {
-        _require_public_optical_medium(medium)
-        for medium in Scene.intersecting_media(test_object, self.structures)
-    }
+    medium_set = {_require_public_optical_medium(medium) for medium in self._monitor_media(monitor)}
     if len({optical_medium_key(medium) for medium in medium_set}) > 1:
         raise SetupError(  # post-init-tidy3d-error: ignore
             f"Monitor '{monitor.name}' intersects more than one medium."

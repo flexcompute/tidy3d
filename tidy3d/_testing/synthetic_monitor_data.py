@@ -284,6 +284,37 @@ class SyntheticMonitorDataFactory:
             **field_cmps,
         )
 
+    def _make_transmission_line_data(
+        self, monitor: td.MicrowaveModeMonitor | td.MicrowaveModeSolverMonitor
+    ) -> TransmissionLineDataset | None:
+        """Generate transmission-line data aligned with every monitor mode."""
+        impedance_specs: tuple = monitor.mode_spec._impedance_specs_as_tuple
+        if len(impedance_specs) == 1:
+            impedance_specs = impedance_specs * monitor.mode_spec.num_modes
+        used_mode_inds = [
+            mode_index for mode_index, spec in enumerate(impedance_specs) if spec is not None
+        ]
+
+        if not used_mode_inds:
+            return None
+        index_coords = {"f": list(monitor.freqs), "mode_index": np.array(used_mode_inds)}
+        index_shape = (len(index_coords["f"]), len(index_coords["mode_index"]))
+        z0_data = ImpedanceFreqModeDataArray(
+            (1000 + 1j) * self.data_gen_fn(index_shape), coords=index_coords
+        )
+        v_data = VoltageFreqModeDataArray(
+            (1000 + 1j) * self.data_gen_fn(index_shape), coords=index_coords
+        )
+        i_data = CurrentFreqModeDataArray(
+            (1000 + 1j) * self.data_gen_fn(index_shape), coords=index_coords
+        )
+        mode_indices = np.arange(monitor.mode_spec.num_modes)
+        return TransmissionLineDataset(
+            Z0=z0_data.reindex(mode_index=mode_indices),
+            voltage_coeffs=v_data.reindex(mode_index=mode_indices),
+            current_coeffs=i_data.reindex(mode_index=mode_indices),
+        )
+
     def make_microwave_mode_solver_data(
         self, monitor: td.MicrowaveModeSolverMonitor
     ) -> td.MicrowaveModeSolverData:
@@ -306,25 +337,7 @@ class SyntheticMonitorDataFactory:
                 coords=coords, data_array_type=td.ScalarModeFieldDataArray, is_complex=True
             )
 
-        impedance_specs: tuple = monitor.mode_spec._impedance_specs_as_tuple
-        if len(impedance_specs) == 1:
-            impedance_specs = impedance_specs * monitor.mode_spec.num_modes
-        used_mode_inds = [
-            mode_index for mode_index, spec in enumerate(impedance_specs) if spec is not None
-        ]
-
-        index_coords = {"f": list(monitor.freqs), "mode_index": np.array(used_mode_inds)}
-        index_shape = (len(index_coords["f"]), len(index_coords["mode_index"]))
-        z0_data = ImpedanceFreqModeDataArray(
-            (1000 + 1j) * self.data_gen_fn(index_shape), coords=index_coords
-        )
-        v_data = VoltageFreqModeDataArray(
-            (1000 + 1j) * self.data_gen_fn(index_shape), coords=index_coords
-        )
-        i_data = CurrentFreqModeDataArray(
-            (1000 + 1j) * self.data_gen_fn(index_shape), coords=index_coords
-        )
-        tl_data = TransmissionLineDataset(Z0=z0_data, voltage_coeffs=v_data, current_coeffs=i_data)
+        tl_data = self._make_transmission_line_data(monitor)
 
         return td.MicrowaveModeSolverData(
             monitor=monitor,
@@ -524,25 +537,7 @@ class SyntheticMonitorDataFactory:
                     coords=coords, data_array_type=td.ScalarModeFieldDataArray, is_complex=True
                 )
 
-        impedance_specs: tuple = monitor.mode_spec._impedance_specs_as_tuple
-        if len(impedance_specs) == 1:
-            impedance_specs = impedance_specs * monitor.mode_spec.num_modes
-        used_mode_inds = [
-            mode_index for mode_index, spec in enumerate(impedance_specs) if spec is not None
-        ]
-
-        index_coords = {"f": list(monitor.freqs), "mode_index": np.array(used_mode_inds)}
-        index_shape = (len(index_coords["f"]), len(index_coords["mode_index"]))
-        z0_data = ImpedanceFreqModeDataArray(
-            (1000 + 1j) * self.data_gen_fn(index_shape), coords=index_coords
-        )
-        v_data = VoltageFreqModeDataArray(
-            (1000 + 1j) * self.data_gen_fn(index_shape), coords=index_coords
-        )
-        i_data = CurrentFreqModeDataArray(
-            (1000 + 1j) * self.data_gen_fn(index_shape), coords=index_coords
-        )
-        tl_data = TransmissionLineDataset(Z0=z0_data, voltage_coeffs=v_data, current_coeffs=i_data)
+        tl_data = self._make_transmission_line_data(monitor)
 
         return td.MicrowaveModeData(
             monitor=monitor,

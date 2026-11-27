@@ -180,9 +180,8 @@ source amplitude. If a weak monitor's own gradient matters — suppressing leaka
 port, for instance — use ``1.0`` so that every source and frequency is represented exactly. Compression is attempted
 only for point, line, and planar ``FieldData`` current-source batches whose support dimension,
 frequency tuple, and field-component tuple all match exactly; sources that split components across
-monitors on one support are merged beforehand. Simulations with symmetry use the standard adjoint
-grouping path. Oversized or non-reducing blocks also fall back to standard port-versus-frequency
-grouping.
+monitors on one support are merged beforehand. Oversized or non-reducing blocks fall back to
+standard port-versus-frequency grouping.
 
 .. list-table::
    :header-rows: 1

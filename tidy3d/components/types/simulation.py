@@ -16,6 +16,8 @@ from tidy3d.components.tcad.data.sim_data import (
 from tidy3d.components.tcad.mesher import VolumeMesher
 from tidy3d.components.tcad.simulation.heat import HeatSimulation
 from tidy3d.components.tcad.simulation.heat_charge import HeatChargeSimulation
+from tidy3d.components.thermal_system.data import ThermalSystemSimulationData
+from tidy3d.components.thermal_system.simulation import ThermalSystemSimulation
 from tidy3d.plugins.mode.mode_solver import ModeSolver
 
 SimulationType = (
@@ -26,6 +28,7 @@ SimulationType = (
     | ModeSolver
     | ModeSimulation
     | VolumeMesher
+    | ThermalSystemSimulation
 )
 SimulationDataType = (
     SimulationData
@@ -36,4 +39,5 @@ SimulationDataType = (
     | ModeSolverData
     | ModeSimulationData
     | VolumeMesherData
+    | ThermalSystemSimulationData
 )

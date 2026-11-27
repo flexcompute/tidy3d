@@ -12,7 +12,7 @@ from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
-from flexcompute.core._migration.em.derivatives import DerivativeProgram
+from flexcompute.em.derivatives import DerivativeProgram
 
 from tidy3d.components.autograd.adjoint_settings import adjoint_settings_from_config
 from tidy3d.components.autograd.collection import collect_adjoint_sample_sets
@@ -31,7 +31,7 @@ from tidy3d.exceptions import AdjointError
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping
 
-    from flexcompute.core._migration.em.derivatives import Results
+    from flexcompute.em.derivatives import Results
 
     from tidy3d.components.autograd.derivative_terms import Binding, Compiled, PathType
     from tidy3d.components.autograd.types import GeometryAdjointSettings

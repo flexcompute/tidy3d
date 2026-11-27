@@ -3,34 +3,15 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
-from pydantic import field_validator, model_validator
+from pydantic import model_validator
 
 import tidy3d as td
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
-
     from pydantic._internal._decorators import ModelValidatorDecoratorInfo, PydanticDescriptorProxy
 
 # warn if pixel size is > PIXEL_SIZE_WARNING_THRESHOLD * (minimum wavelength in material)
 PIXEL_SIZE_WARNING_THRESHOLD = 0.1
-
-
-def ignore_inherited_field(field_name: str) -> Callable:
-    """Create validator that ignores a field inherited but not set by user."""
-
-    @field_validator(field_name)
-    def _ignore_field(val: Any) -> None:
-        """Ignore supplied field value and warn."""
-        if val is not None:
-            td.log.warning(
-                f"Field '{field_name}' was supplied but the 'invdes' plugin will automatically "
-                "set this field internally using the design region specifications. "
-                "The supplied value will be ignored. "
-            )
-        return
-
-    return _ignore_field
 
 
 def check_pixel_size(sim_field_name: str) -> PydanticDescriptorProxy[ModelValidatorDecoratorInfo]:

@@ -238,11 +238,11 @@ class _ApproximatePairedProjectionMixin:
         medium = monitor.medium if monitor.medium else self.medium
         surface_currents = self._windowed_surface_currents(monitor)
 
+        x_grid, y_grid, z_grid = np.meshgrid(x, y, z, indexing="ij")
+        flat_x = np.reshape(x_grid, (-1,))
+        flat_y = np.reshape(y_grid, (-1,))
+        flat_z = np.reshape(z_grid, (-1,))
         if monitor.far_field_approx:
-            x_grid, y_grid, z_grid = np.meshgrid(x, y, z, indexing="ij")
-            flat_x = np.reshape(x_grid, (-1,))
-            flat_y = np.reshape(y_grid, (-1,))
-            flat_z = np.reshape(z_grid, (-1,))
             r_obs, theta_obs, phi_obs = monitor.car_2_sph(flat_x, flat_y, flat_z)
             wavenumber = AbstractFieldProjectionData.wavenumber(medium=medium, frequency=freqs)
 
@@ -262,31 +262,16 @@ class _ApproximatePairedProjectionMixin:
                 verbose=verbose,
                 freq_chunk_size=freq_chunk_size,
             )
-            stacked_fields = anp.reshape(
-                stacked_fields, (len(x), len(y), len(z), len(FIELD_COMPONENT_NAMES), len(freqs))
-            )
-            fields = anp.moveaxis(stacked_fields, 3, 0)
-
-            return _projection_data_from_fields(
-                FieldProjectionCartesianData,
-                FieldProjectionCartesianDataArray,
-                monitor=monitor,
-                projection_surfaces=self.surfaces,
+        else:
+            stacked_fields = self._project_exact_fields_points(
+                x=flat_x,
+                y=flat_y,
+                z=flat_z,
+                surface_currents=surface_currents,
                 medium=medium,
-                coords={"x": x, "y": y, "z": z, "f": freqs},
-                fields=fields,
+                verbose=verbose,
+                freq_chunk_size=freq_chunk_size,
             )
-
-        x_grid, y_grid, z_grid = np.meshgrid(x, y, z, indexing="ij")
-        stacked_fields = self._project_exact_fields_points(
-            x=np.reshape(x_grid, (-1,)),
-            y=np.reshape(y_grid, (-1,)),
-            z=np.reshape(z_grid, (-1,)),
-            surface_currents=surface_currents,
-            medium=medium,
-            verbose=verbose,
-            freq_chunk_size=freq_chunk_size,
-        )
         stacked_fields = anp.reshape(
             stacked_fields, (len(x), len(y), len(z), len(FIELD_COMPONENT_NAMES), len(freqs))
         )
@@ -317,13 +302,13 @@ class _ApproximatePairedProjectionMixin:
         medium = monitor.medium if monitor.medium else self.medium
         surface_currents = self._windowed_surface_currents(monitor)
 
+        ux_grid, uy_grid = np.meshgrid(ux, uy, indexing="ij")
+        theta_obs, phi_obs = monitor.kspace_2_sph(
+            np.reshape(ux_grid, (-1,)),
+            np.reshape(uy_grid, (-1,)),
+            monitor.proj_axis,
+        )
         if monitor.far_field_approx:
-            ux_grid, uy_grid = np.meshgrid(ux, uy, indexing="ij")
-            theta_obs, phi_obs = monitor.kspace_2_sph(
-                np.reshape(ux_grid, (-1,)),
-                np.reshape(uy_grid, (-1,)),
-                monitor.proj_axis,
-            )
             phase = np.atleast_1d(
                 AbstractFieldProjectionData.propagation_factor(
                     dist=monitor.proj_distance,
@@ -342,42 +327,17 @@ class _ApproximatePairedProjectionMixin:
                 verbose=verbose,
                 freq_chunk_size=freq_chunk_size,
             )
-            stacked_fields = anp.reshape(
-                stacked_fields, (len(ux), len(uy), len(FIELD_COMPONENT_NAMES), len(freqs))
-            )
-            fields = anp.moveaxis(stacked_fields, 2, 0)[:, :, :, None, :]
-
-            return _projection_data_from_fields(
-                FieldProjectionKSpaceData,
-                FieldProjectionKSpaceDataArray,
-                monitor=monitor,
-                projection_surfaces=self.surfaces,
+        else:
+            x_obs, y_obs, z_obs = monitor.sph_2_car(monitor.proj_distance, theta_obs, phi_obs)
+            stacked_fields = self._project_exact_fields_points(
+                x=x_obs,
+                y=y_obs,
+                z=z_obs,
+                surface_currents=surface_currents,
                 medium=medium,
-                coords={
-                    "ux": np.array(monitor.ux),
-                    "uy": np.array(monitor.uy),
-                    "r": np.atleast_1d(monitor.proj_distance),
-                    "f": freqs,
-                },
-                fields=fields,
+                verbose=verbose,
+                freq_chunk_size=freq_chunk_size,
             )
-
-        ux_grid, uy_grid = np.meshgrid(ux, uy, indexing="ij")
-        theta_obs, phi_obs = monitor.kspace_2_sph(
-            np.reshape(ux_grid, (-1,)),
-            np.reshape(uy_grid, (-1,)),
-            monitor.proj_axis,
-        )
-        x_obs, y_obs, z_obs = monitor.sph_2_car(monitor.proj_distance, theta_obs, phi_obs)
-        stacked_fields = self._project_exact_fields_points(
-            x=x_obs,
-            y=y_obs,
-            z=z_obs,
-            surface_currents=surface_currents,
-            medium=medium,
-            verbose=verbose,
-            freq_chunk_size=freq_chunk_size,
-        )
         stacked_fields = anp.reshape(
             stacked_fields, (len(ux), len(uy), len(FIELD_COMPONENT_NAMES), len(freqs))
         )

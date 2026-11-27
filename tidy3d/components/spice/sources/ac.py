@@ -10,16 +10,22 @@ from tidy3d.constants import VOLT
 
 class SSACVoltageSource(Tidy3dBaseModel):
     """
-    Small-Signal AC (SSAC) voltage source.
+    Small-signal AC (SSAC) voltage source for a :class:`.VoltageBC`.
 
     Notes
     -----
-    This source represents a small-signal AC excitation defined by a DC operating point
-    voltage and the amplitude of the small signal perturbation.
+    ``voltage`` sets the DC bias of the contact, and ``amplitude`` the amplitude of the
+    small-signal voltage applied on top of it. A simulation may have only one terminal with an
+    ``SSACVoltageSource``. An array of voltages also sweeps the contact in DC, as with a
+    :class:`.DCVoltageSource`: the accelerated solver solves and reports an exactly repeated
+    voltage once, and a voltage within 1e-7 V of zero as 0 V.
 
-    The ``voltage`` refers to the DC operating point above the simulation ground.
-    The ``amplitude`` defines the magnitude of the small-signal perturbation.
-    Currently, full circuit simulation through electrical ports is not supported.
+    The accelerated solver runs the small-signal analysis at the last entry of the swept
+    voltage array, or at the voltages listed in the analysis ``at_voltages``. Without a sweep
+    it runs at the bias of this source. The legacy solver runs it at 0 V and at every voltage
+    of the sweep. The analysis
+    is linear, so ``amplitude`` scales the small-signal current and leaves the admittance and
+    capacitance unchanged.
 
     Examples
     --------
@@ -40,14 +46,14 @@ class SSACVoltageSource(Tidy3dBaseModel):
 
     voltage: ArrayFloat1D = Field(
         title="DC Bias Voltages",
-        description="List of DC operating point voltages (above ground) used with :class:`VoltageBC`.",
+        description="DC bias voltage of the contact. An array sweeps the contact.",
         json_schema_extra={"units": VOLT},
     )
 
     amplitude: PositiveFloat = Field(
         default=1.0,
         title="Small Signal Amplitude",
-        description="Amplitude of the small-signal perturbation for SSAC analysis.",
+        description="Amplitude of the small-signal voltage.",
         json_schema_extra={"units": VOLT},
         allow_inf_nan=False,
     )
@@ -56,10 +62,10 @@ class SSACVoltageSource(Tidy3dBaseModel):
     @field_validator("voltage")
     @classmethod
     def validate_voltage(cls, val: ArrayFloat1D) -> ArrayFloat1D:
-        from flexcompute.core._migration.spice.schema.sources import (
+        from flexcompute.spice.schema.sources import (
             SSACVoltageSource as SSACVoltageSourceSchema,
         )
-        from flexcompute.core._migration.spice.validation import validate_ac_voltage
+        from flexcompute.spice.validation import validate_ac_voltage
 
         source = SSACVoltageSourceSchema.model_construct(voltage=val)
         raise_first_error(validate_ac_voltage(source), ValueError)

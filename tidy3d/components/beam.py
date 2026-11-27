@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 import autograd.numpy as np
-from flexcompute.core._migration.em.numerical.raw.thin_lens import thin_lens_pupil_grid
+from flexcompute.em.numerical.raw.thin_lens import thin_lens_pupil_grid
 from pydantic import Field, PositiveFloat
 
 from tidy3d.components.autograd.utils import hasbox

@@ -39,7 +39,7 @@ if TYPE_CHECKING:
 
 def _medium_numerics() -> Any:
     """Import shared medium kernels after Pydantic model rebuilds finish."""
-    from flexcompute.core._migration.em.numerical.raw import medium as medium_numerics
+    from flexcompute.em.numerical.raw import medium as medium_numerics
 
     return medium_numerics
 
@@ -56,10 +56,10 @@ def _reject_modulation_spec(medium_name: str, val: ModulationSpec | None) -> Mod
     """Thin field adapter of ``PECMedium`` and ``PMCMedium`` that calls the core rule."""
     # ``import tidy3d`` builds both classes (built at import), so they stay off the construction
     # path.
-    from flexcompute.core._migration.em.material.medium.validation import (
+    from flexcompute.core.validation import raise_first_error
+    from flexcompute.em.material.medium.validation import (
         validate_unsupported_modulation_spec,
     )
-    from flexcompute.core.validation import raise_first_error
 
     raise_first_error(
         validate_unsupported_modulation_spec(
@@ -235,7 +235,7 @@ class Medium(AbstractMedium):
         super()._run_after_validators()
         # Thin check that calls the core rules: ``import tidy3d`` builds ``Medium``, so it
         # stays off the construction path.
-        from flexcompute.core._migration.em.material.medium.validation import (
+        from flexcompute.em.material.medium.validation import (
             max_modulations,
             validate_isotropic_medium_rules,
         )

@@ -1,12 +1,11 @@
 from __future__ import annotations
 
-import warnings
 from typing import TYPE_CHECKING
 
 import autograd.numpy as np
-from flexcompute.core._migration.em.numerical.raw import diffraction as diffraction_numerics
 from pydantic import Field
 
+from tidy3d.components import diffraction as diffraction_helpers
 from tidy3d.components.autograd.source_factory import (
     diffraction_source_from_angles,
     diffraction_source_from_data,
@@ -30,7 +29,6 @@ from .base import AbstractFieldProjectionData
 if TYPE_CHECKING:
     import xarray as xr
 
-    from tidy3d.components.medium import MediumType
     from tidy3d.components.source.field import PlaneWave
 
 
@@ -119,37 +117,9 @@ class DiffractionData(AbstractFieldProjectionData):
         "``2 * pi / (simulation size along the respective dimension)``.",
     )
 
-    @staticmethod
-    def shifted_orders(orders: tuple[int, ...], bloch_vec: float | np.ndarray) -> np.ndarray:
-        """Diffraction orders shifted by the Bloch vector."""
-        return diffraction_numerics.shifted_orders(orders, bloch_vec)
-
-    @staticmethod
-    def reciprocal_coords(
-        orders: np.ndarray,
-        size: float,
-        bloch_vec: float | np.ndarray,
-        f: float,
-        medium: MediumType,
-    ) -> np.ndarray:
-        """Get the normalized "u" reciprocal coords for a vector of orders, size, and bloch vec."""
-        return diffraction_numerics.reciprocal_coords_from_epsilon(
-            orders, size=size, bloch_vec=bloch_vec, frequency=f, epsilon=medium.eps_model(f)
-        )
-
-    @staticmethod
-    def compute_angles(
-        reciprocal_vectors: tuple[np.ndarray, np.ndarray],
-    ) -> tuple[np.ndarray, np.ndarray]:
-        """Compute the polar and azimuth angles associated with the given reciprocal vectors."""
-        # some wave number pairs are outside the light cone, leading to warnings from numpy.arcsin
-        with warnings.catch_warnings():
-            warnings.filterwarnings(
-                "ignore", message="invalid value encountered in arcsin", category=RuntimeWarning
-            )
-            ux, uy = reciprocal_vectors
-            thetas, phis = DiffractionMonitor.kspace_2_sph(ux[:, None, :], uy[None, :, :], axis=2)
-        return (thetas, phis)
+    shifted_orders = staticmethod(diffraction_helpers.shifted_orders)
+    reciprocal_coords = staticmethod(diffraction_helpers.reciprocal_coords)
+    compute_angles = staticmethod(diffraction_helpers.compute_angles)
 
     @property
     def coords_spherical(self) -> dict[str, np.ndarray]:

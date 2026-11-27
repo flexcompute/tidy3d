@@ -58,10 +58,6 @@ class TracerKeys(Tidy3dBaseModel):
         title="Collection of tracer keys.",
     )
 
-    def encoded_keys(self) -> list[str]:
-        """Return the JSON-encoded representation of keys."""
-        return [_encoded_path(path) for path in self.keys]
-
     @classmethod
     def from_field_mapping(
         cls,

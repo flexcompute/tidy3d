@@ -16,6 +16,7 @@ from pydantic import AliasChoices, Field, TypeAdapter
 import tidy3d as td
 from tidy3d.config import config
 from tidy3d.exceptions import ValidationError, format_chained_exception_message
+from tidy3d.web.api import local_backend
 from tidy3d.web.api.run_options import validate_vgpu_allocation
 from tidy3d.web.api.states import SUCCESS_STATES
 
@@ -242,6 +243,8 @@ class WebTask(ResourceLifecycle, Submittable, extra="allow"):
             :class:`SimulationTask` object containing info about status, size,
             credits of task and others.
         """
+
+        local_backend.reject_server_request(f"creating task '{task_name}'")
 
         # handle backwards compatibility, "tidy3d" is the default simulation_type
         if simulation_type is None:

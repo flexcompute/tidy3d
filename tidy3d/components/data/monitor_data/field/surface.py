@@ -5,7 +5,7 @@ from typing import TYPE_CHECKING, Any
 
 import autograd.numpy as np
 import xarray as xr
-from flexcompute.core._migration.em.numerical.raw import power_loss as loss_numerics
+from flexcompute.em.numerical.raw import power_loss as loss_numerics
 from pydantic import Field
 
 from tidy3d.components.base import TYPE_TAG_STR

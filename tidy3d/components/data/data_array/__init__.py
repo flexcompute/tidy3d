@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import sys
 import types
-from typing import Any
 
 from . import _spatial_sampling
 from ._constants import (
@@ -266,30 +265,21 @@ __all__ = [
 _FORWARDED = "MAX_SPATIAL_SAMPLES"
 
 
-def __getattr__(name: str) -> Any:
-    if name == _FORWARDED:
-        return _spatial_sampling.MAX_SPATIAL_SAMPLES
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-
-
 def __dir__() -> list[str]:
     return sorted([*globals(), _FORWARDED])
 
 
 class _ForwardingModule(types.ModuleType):
-    """Module type that sends writes of the sample cap to '_spatial_sampling'."""
+    """Module type that forwards the sample cap to '_spatial_sampling'."""
 
-    def __setattr__(self, name: str, value: Any) -> None:
-        if name == _FORWARDED:
-            setattr(_spatial_sampling, name, value)
-        else:
-            super().__setattr__(name, value)
+    # A data descriptor, so monkeypatch (pytest>=9.2) restores the cap via setattr, not delattr.
+    @property
+    def MAX_SPATIAL_SAMPLES(self) -> int:
+        return _spatial_sampling.MAX_SPATIAL_SAMPLES
 
-    def __delattr__(self, name: str) -> None:
-        if name == _FORWARDED:
-            delattr(_spatial_sampling, name)
-        else:
-            super().__delattr__(name)
+    @MAX_SPATIAL_SAMPLES.setter
+    def MAX_SPATIAL_SAMPLES(self, value: int) -> None:
+        _spatial_sampling.MAX_SPATIAL_SAMPLES = value
 
 
 sys.modules[__name__].__class__ = _ForwardingModule

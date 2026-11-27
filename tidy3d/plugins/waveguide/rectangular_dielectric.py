@@ -43,6 +43,19 @@ AnnotatedMedium = Annotated[MediumType, Field(discriminator=TYPE_TAG_STR)]
 EVANESCENT_TAIL = 1.5
 
 
+def _first_medium(medium: MediumType | tuple[MediumType, ...]) -> MediumType:
+    """First medium of a layered stack, or the medium itself."""
+    return medium[0] if isinstance(medium, tuple) else medium
+
+
+def _evanescent_thickness(
+    wavelength: ArrayFloat1D, medium: MediumType | tuple[MediumType, ...]
+) -> float:
+    """Default layer thickness: the evanescent tail of the longest wavelength in ``medium``."""
+    n = numpy.array([_first_medium(medium).nk_model(f)[0] for f in C_0 / wavelength])
+    return float(EVANESCENT_TAIL * (wavelength / n).max())
+
+
 class RectangularDielectric(Tidy3dBaseModel):
     """General rectangular dielectric waveguide.
 
@@ -88,8 +101,8 @@ class RectangularDielectric(Tidy3dBaseModel):
         "be used to create a layered clad.",
     )
 
-    box_medium: AnnotatedMedium | tuple[AnnotatedMedium, ...] | None = Field(
-        default=None,
+    box_medium: AnnotatedMedium | tuple[AnnotatedMedium, ...] = Field(
+        default_factory=lambda data: _first_medium(data["clad_medium"]),
         title="Box Medium",
         description="Medium associated with the lower cladding layer. A sequence of mediums can "
         "be used to create a layered substrate. If not set, the first clad medium is used.",
@@ -102,26 +115,31 @@ class RectangularDielectric(Tidy3dBaseModel):
         json_schema_extra={"units": MICROMETER},
     )
 
-    clad_thickness: Size1D | ArrayFloat1D | None = Field(
-        default=None,
+    clad_thickness: Size1D | ArrayFloat1D = Field(
+        default_factory=lambda data: _evanescent_thickness(data["wavelength"], data["clad_medium"]),
         title="Clad Thickness",
         description="Domain size above the core layer. An array can be used to define a layered "
-        "clad. The last layer is extended into the PML as an infinitely thick layer.",
+        "clad. The last layer is extended into the PML as an infinitely thick layer. If not "
+        "provided, it covers the evanescent tail of the longest wavelength in the clad.",
         json_schema_extra={"units": MICROMETER},
     )
 
-    box_thickness: Size1D | ArrayFloat1D | None = Field(
-        default=None,
+    box_thickness: Size1D | ArrayFloat1D = Field(
+        default_factory=lambda data: _evanescent_thickness(data["wavelength"], data["box_medium"]),
         title="Box Thickness",
         description="Domain size below the core layer. An array can be used to define a layered "
-        "substrate. The last layer is extended into the PML as an infinitely thick layer.",
+        "substrate. The last layer is extended into the PML as an infinitely thick layer. If not "
+        "provided, it covers the evanescent tail of the longest wavelength in the BOX.",
         json_schema_extra={"units": MICROMETER},
     )
 
-    side_margin: Size1D | None = Field(
-        default=None,
+    side_margin: Size1D = Field(
+        default_factory=lambda data: max(
+            numpy.sum(data["clad_thickness"]), numpy.sum(data["box_thickness"])
+        ),
         title="Side Margin",
-        description="Domain size to the sides of the waveguide core.",
+        description="Domain size to the sides of the waveguide core. If not provided, it is the "
+        "larger of the total clad and BOX thicknesses.",
         json_schema_extra={"units": MICROMETER},
     )
 
@@ -227,6 +245,14 @@ class RectangularDielectric(Tidy3dBaseModel):
             raise ValidationError("Values may not be negative.")
         return val
 
+    @field_validator("clad_thickness", "box_thickness")
+    @classmethod
+    def _check_thickness(cls, val: float | ArrayFloat1D) -> float | ArrayFloat1D:
+        """Ensure thicknesses are not negative before ``side_margin`` is derived from them."""
+        if numpy.any(numpy.asarray(val) < 0):
+            raise ValidationError("Thickness may not be negative.")
+        return val
+
     @field_validator("core_medium", "clad_medium", "box_medium")
     @classmethod
     def _check_non_metallic(
@@ -249,62 +275,22 @@ class RectangularDielectric(Tidy3dBaseModel):
         return val
 
     @model_validator(mode="after")
-    @always_validate
     def _validate_gaps(self) -> Self:
         """Ensure the number of gaps is compatible with the number of cores supplied."""
-        if self.gap.size == 1 and self.core_width.size != 2:
-            # If a single value is defined, use it for all gaps
-            object.__setattr__(self, "gap", numpy.array([self.gap[0]] * (self.core_width.size - 1)))
-            return self
-        if self.gap.size != self.core_width.size - 1:
-            raise ValidationError("Number of gaps must be 1 less than number of core widths.")
-        return self
-
-    @model_validator(mode="after")
-    @always_validate
-    def _set_box_medium(self) -> Self:
-        """Set BOX medium same as cladding as default value."""
-        if self.box_medium is None:
-            if self.clad_medium is None:
-                return self
-            if isinstance(self.clad_medium, tuple):
-                object.__setattr__(self, "box_medium", self.clad_medium[0])
-            else:
-                object.__setattr__(self, "box_medium", self.clad_medium)
-        return self
-
-    @model_validator(mode="after")
-    @always_validate
-    def _set_clad_thickness(self) -> Self:
-        """Set default clad/BOX thickness based on the max wavelength in the medium."""
-        for side in ("clad", "box"):
-            val = getattr(self, side + "_thickness")
-            if val is None:
-                medium = getattr(self, side + "_medium")
-                if self.wavelength is None or medium is None:
-                    return self
-                if isinstance(medium, tuple):
-                    medium = medium[0]
-                n = numpy.array([medium.nk_model(f)[0] for f in C_0 / self.wavelength])
-                lda = self.wavelength / n
-                object.__setattr__(self, side + "_thickness", EVANESCENT_TAIL * lda.max())
-            elif isinstance(val, float):
-                if val < 0:
-                    raise ValidationError("Thickness may not be negative.")
-            else:
-                object.__setattr__(
-                    self, side + "_thickness", type(self)._set_non_negative_array(val)
-                )
+        if self.gap.size not in (1, self.core_width.size - 1):
+            self._raise_validation_error_at_loc(
+                "'gap' must be a single value or have one value fewer than 'core_width'.",
+                "gap",
+            )
         return self
 
     @model_validator(mode="after")
     def _validate_layers(self) -> Self:
         """Ensure the number of clad media is compatible with the number of layers supplied."""
-        for side in ("clad", "box"):
-            thickness = getattr(self, side + "_thickness")
-            medium = getattr(self, side + "_medium")
-            if thickness is None or medium is None:
-                return self
+        for side, thickness, medium in (
+            ("clad", self.clad_thickness, self.clad_medium),
+            ("box", self.box_thickness, self.box_medium),
+        ):
             num_layers = 1 if isinstance(thickness, float) else thickness.size
             num_media = 1 if not isinstance(medium, tuple) else len(medium)
             if num_layers != num_media:
@@ -312,22 +298,6 @@ class RectangularDielectric(Tidy3dBaseModel):
                     f"Number of '{side}_thickness' values ({num_layers}) must be equal to that of "
                     f"'{side}_medium' ({num_media})."
                 )
-        return self
-
-    @model_validator(mode="after")
-    @always_validate
-    def _set_side_margin(self) -> Self:
-        """Set default side margin based on BOX and cladding thicknesses."""
-        clad_thickness = self.clad_thickness
-        box_thickness = self.box_thickness
-        if clad_thickness is None or box_thickness is None:
-            return self
-        if self.side_margin is None:
-            if not isinstance(clad_thickness, float):
-                clad_thickness = clad_thickness.sum()
-            if not isinstance(box_thickness, float):
-                box_thickness = box_thickness.sum()
-            object.__setattr__(self, "side_margin", max(clad_thickness, box_thickness))
         return self
 
     @model_validator(mode="after")
@@ -383,6 +353,13 @@ class RectangularDielectric(Tidy3dBaseModel):
         return self.box_thickness
 
     @cached_property
+    def _gap(self) -> ArrayFloat1D:
+        """Gap between each pair of adjacent cores; a single ``gap`` applies to all of them."""
+        if self.gap.size == 1:
+            return numpy.full(self.core_width.size - 1, self.gap[0])
+        return self.gap
+
+    @cached_property
     def lateral_axis(self) -> Axis:
         """Lateral direction axis."""
         return 3 - self.propagation_axis - self.normal_axis
@@ -419,7 +396,7 @@ class RectangularDielectric(Tidy3dBaseModel):
     @cached_property
     def width(self) -> Size1D:
         """Domain width (size in the lateral direction)."""
-        w = self.core_width.sum() + self.gap.sum() + 2 * self.side_margin
+        w = self.core_width.sum() + self._gap.sum() + 2 * self.side_margin
         if self.sidewall_angle > 0:
             w += 2 * self.core_thickness * numpy.tan(self.sidewall_angle)
         return w
@@ -427,8 +404,8 @@ class RectangularDielectric(Tidy3dBaseModel):
     @property
     def _core_starts(self) -> list[float]:
         """Starting positions of each waveguide (x is the position in the lateral direction)."""
-        core_x = [-0.5 * (self.core_width.sum() + self.gap.sum())]
-        core_x.extend(core_x[0] + numpy.cumsum(self.core_width[:-1]) + numpy.cumsum(self.gap))
+        core_x = [-0.5 * (self.core_width.sum() + self._gap.sum())]
+        core_x.extend(core_x[0] + numpy.cumsum(self.core_width[:-1]) + numpy.cumsum(self._gap))
         return core_x
 
     @property
@@ -812,22 +789,22 @@ class RectangularDielectric(Tidy3dBaseModel):
     @property
     def n_eff(self) -> ModeIndexDataArray:
         """Calculate the effective index."""
-        return self.mode_solver.data.n_eff
+        return self.mode_solver._data.n_eff
 
     @property
     def n_complex(self) -> ModeIndexDataArray:
         """Calculate the complex effective index."""
-        return self.mode_solver.data.n_complex
+        return self.mode_solver._data.n_complex
 
     @property
     def n_group(self) -> ModeIndexDataArray:
         r"""Calculate the group index."""
-        return self.mode_solver.data.n_group
+        return self.mode_solver._data.n_group
 
     @property
     def mode_area(self) -> FreqModeDataArray:
         """Calculate the effective mode area."""
-        return self.mode_solver.data.mode_area
+        return self.mode_solver._data.mode_area
 
     # plot wrappers
 

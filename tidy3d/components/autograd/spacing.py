@@ -28,6 +28,8 @@ if TYPE_CHECKING:
     from tidy3d.components.medium import MediumType
     from tidy3d.components.simulation import Simulation
 
+    from .staging import _Containment
+
 
 class SamplingResolution(NamedTuple):
     """Definition-derived resolutions for one structure's shape-gradient sampling."""
@@ -63,6 +65,8 @@ class SamplingScanIndex:
     bounds_max: np.ndarray
     medium_ids: dict[int, int] = field(default_factory=dict)
     eps_cache: dict[int, np.ndarray] = field(default_factory=dict)
+    # staging's containment test per geometry id, built on first use (``staging._containment``)
+    containments: dict[int, _Containment] = field(default_factory=dict)
 
     @classmethod
     def from_simulation(cls, simulation: Simulation) -> SamplingScanIndex:
@@ -81,8 +85,8 @@ class SamplingScanIndex:
         mediums = [simulation.medium]
         for candidate in structures:
             mediums.append(candidate.medium)
-            if candidate.background_medium is not None:
-                mediums.append(candidate.background_medium)
+            if candidate._background_medium is not None:
+                mediums.append(candidate._background_medium)
         medium_ids: dict[int, int] = {}
         canonical_ids: dict = {}
         for medium in mediums:
@@ -196,8 +200,8 @@ def _region_eps_values(
         if not monitor_box.intersects(candidate.geometry):
             continue
         mediums.append(candidate.medium)
-        if candidate.background_medium is not None:
-            mediums.append(candidate.background_medium)
+        if candidate._background_medium is not None:
+            mediums.append(candidate._background_medium)
 
     eps_cache = scan_index.eps_cache if scan_index is not None else None
     values = []

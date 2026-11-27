@@ -51,7 +51,7 @@ if TYPE_CHECKING:
 
 def _medium_numerics() -> Any:
     """Import shared medium kernels after Pydantic model rebuilds finish."""
-    from flexcompute.core._migration.em.numerical.raw import medium as medium_numerics
+    from flexcompute.em.numerical.raw import medium as medium_numerics
 
     return medium_numerics
 
@@ -114,11 +114,11 @@ class DispersiveMedium(AbstractMedium, ABC):
         # subclasses inherit this check and also run the rule on the construction path. It raises
         # ``ValidationError`` at the model, as the old validators did: ``_present`` would raise
         # ``ValueError`` for these unmapped codes.
-        from flexcompute.core._migration.em.material.medium.validation import (
+        from flexcompute.core.validation import raise_first_error
+        from flexcompute.em.material.medium.validation import (
             max_modulations,
             validate_dispersive_modulation,
         )
-        from flexcompute.core.validation import raise_first_error
 
         eps_inf = _get_numpy_array(self.eps_inf) if "eps_inf" in type(self).model_fields else None
         raise_first_error(
@@ -290,11 +290,11 @@ class PoleResidue(DispersiveMedium):
         """Assert causal poles, then pole parameters that are not too large."""
         # Thin field check that calls the core rules. ``import tidy3d`` builds ``PoleResidue``
         # (built at import), so it stays off the construction path.
-        from flexcompute.core._migration.em.material.medium.validation import (
+        from flexcompute.core.validation import raise_first_error
+        from flexcompute.em.material.medium.validation import (
             validate_pole_causality,
             validate_pole_magnitudes,
         )
-        from flexcompute.core.validation import raise_first_error
 
         poles = [(_get_numpy_array(a), _get_numpy_array(c)) for a, c in val]
         raise_first_error(validate_pole_causality(poles), SetupError)

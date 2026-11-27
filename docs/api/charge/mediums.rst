@@ -3,10 +3,13 @@
 Charge Mediums
 -------------------------------
 
-The electrical behaviour assigned to a structure's ``medium.charge``. Conductors
-and insulators set contacts and dielectric regions; the semiconductor medium
-carries the doping, mobility, recombination and band models that the
-drift-diffusion solver uses.
+A structure's ``medium.charge`` sets its electrical properties. Conductors form
+contacts, insulators form dielectric regions, and a semiconductor medium carries
+the doping, mobility, recombination and band models of the drift-diffusion
+equations.
+
+The :doc:`charge material library <../charge_material_library>` holds ready-made
+parameter sets for common semiconductors, insulators and metals.
 
 .. autosummary::
    :toctree: ../_autosummary/
@@ -24,17 +27,25 @@ drift-diffusion solver uses.
    only in charge simulations on the accelerated solver, and reflection
    ``symmetry`` is allowed only along an axis the tensor does not couple to the
    others. For a permittivity that is strongly anisotropic within the simulated
-   cross-section, ``linear_solver="direct"`` is recommended, since the
-   iterative solver may not converge.
+   cross-section, keep the default direct linear solver rather than
+   ``linear_solver="iterative"``, which may not converge.
 
 Mobility
 ^^^^^^^^^^^^^^
 
-Models contributing to carrier mobility, assigned to
-``SemiconductorMedium.mobility_n`` and ``mobility_p`` or, for
-``CanaliFieldDependence``, ``TransferredElectronFieldDependence`` and
-``LombardiSurfaceDependence``, attached to those models through
-``field_dependence`` and ``surface_dependence``.
+``SemiconductorMedium.mobility_n`` and ``mobility_p`` each take a low-field
+mobility model: ``ConstantMobilityModel``, ``CaugheyThomasMobility``,
+``MasettiMobility`` or ``AlloyMobility``. The electron and hole mobilities of a
+medium must use the same model class. The doping-dependent models use the total
+doping concentration :math:`N_d + N_a`, also when incomplete ionization is
+enabled.
+
+A high-field model, ``CanaliFieldDependence`` or
+``TransferredElectronFieldDependence``, attaches to any low-field model through
+``field_dependence``. ``LombardiSurfaceDependence`` attaches through
+``surface_dependence`` to every low-field model except
+``ConstantMobilityModel``. Each of the two must be set on both the electron and
+the hole mobility of a medium, or on neither.
 
 .. autosummary::
    :toctree: ../_autosummary/
@@ -49,21 +60,19 @@ Models contributing to carrier mobility, assigned to
    LombardiSurfaceDependence
 
 .. note::
-   ``MasettiMobility``, ``AlloyMobility``, ``CanaliFieldDependence``,
-   ``TransferredElectronFieldDependence`` and ``LombardiSurfaceDependence`` are
-   supported only on the accelerated solver. ``CanaliFieldDependence`` (high-field
-   velocity saturation) and ``TransferredElectronFieldDependence`` (the negative
-   differential mobility of direct-gap III-V semiconductors) attach to any of the
-   low-field mobility models through ``field_dependence``, and
-   ``LombardiSurfaceDependence`` adds surface degradation near
-   semiconductor/insulator interfaces to ``CaugheyThomasMobility``,
-   ``MasettiMobility`` and ``AlloyMobility`` through ``surface_dependence``.
+   ``ConstantMobilityModel`` and ``CaugheyThomasMobility`` without a
+   ``field_dependence`` or ``surface_dependence`` run on both the accelerated
+   solver and the legacy solver (``use_accelerated_solver=False``). All other
+   models in this section are supported only by the accelerated solver. See
+   :ref:`charge-accelerated-only-features`.
 
 Generation Recombination
 ^^^^^^^^^^^^^^^^^^^^^^^^^
 
-Carrier generation and recombination models contributing to the
-drift-diffusion source terms.
+``SemiconductorMedium.R`` lists the generation and recombination models of a
+medium. ``FossumCarrierLifetime`` and ``PalankovskiQuayApproxCarrierLifetime`` set the
+lifetimes of ``ShockleyReedHallRecombination``, and
+``HurkxTrapAssistedTunneling`` is its ``field_enhancement``.
 
 .. autosummary::
    :toctree: ../_autosummary/
@@ -80,16 +89,25 @@ drift-diffusion source terms.
    SelberherrImpactIonization
 
 .. note::
+   ``PalankovskiQuayApproxCarrierLifetime``, ``HurkxTrapAssistedTunneling`` and
+   the ``"GradQuasiFermi"`` formulation of ``SelberherrImpactIonization`` are
+   supported only by the accelerated solver. The other models in this section
+   also run on the legacy solver (``use_accelerated_solver=False``). See
+   :ref:`charge-accelerated-only-features`.
+
    Each mechanism (Shockley-Read-Hall, Auger, radiative, band-to-band tunneling
-   and impact ionization) should appear at most once in a medium's ``R``: a
-   mechanism listed twice warns, and only one of its entries is used. Several
-   ``DistributedGeneration`` entries add up.
+   and impact ionization) should appear at most once in a medium's ``R``. A
+   mechanism listed twice warns, and only one of its entries is used. On the
+   accelerated solver several ``DistributedGeneration`` entries add up. The
+   legacy solver uses only the last one.
 
 
 Doping
 ^^^^^^
 
-Spatial dopant distributions applied to a semiconductor medium.
+These doping boxes fill the ``N_d`` and ``N_a`` lists of a
+``SemiconductorMedium``. The boxes of one list add up where they overlap. All
+three run on both the accelerated and the legacy solver.
 
 .. autosummary::
    :toctree: ../_autosummary/
@@ -103,9 +121,9 @@ Spatial dopant distributions applied to a semiconductor medium.
 Dopant Ionization
 ^^^^^^^^^^^^^^^^^
 
-Incomplete ionization of the donors and acceptors, assigned to
-``SemiconductorMedium.donor_ionization`` and ``acceptor_ionization``. Without
-them the dopants are fully ionized.
+``SemiconductorMedium.donor_ionization`` and ``acceptor_ionization`` set the
+incomplete ionization of the donors and acceptors. Without them the dopants are
+fully ionized.
 
 .. autosummary::
    :toctree: ../_autosummary/
@@ -117,11 +135,11 @@ them the dopants are fully ionized.
    IonizationSite
 
 .. note::
-   Incomplete ionization is supported only on the accelerated solver. The
+   Incomplete ionization is supported only by the accelerated solver. The
    ionized concentrations enter the Poisson equation and the charge neutrality
-   of ohmic contacts; mobility, lifetime and bandgap narrowing models keep
-   reading the total doping, except that a ``SlotboomBandGapNarrowing`` is shifted
-   so that neutral material keeps its fitted minority-carrier density.
+   of ohmic contacts. Mobility, lifetime and band-gap narrowing models use the
+   total doping, except that a ``SlotboomBandGapNarrowing`` is
+   shifted so that neutral material keeps its fitted minority-carrier density.
    ``SteadyDopingMonitor`` records the total doping and the ionized
    concentrations.
 
@@ -129,7 +147,8 @@ them the dopants are fully ionized.
 Bandgap
 ^^^^^^^
 
-Bandgap-narrowing models for heavily doped semiconductors.
+``SemiconductorMedium.delta_E_g`` sets the band-gap narrowing. The legacy
+solver applies it differently, as the class page describes.
 
 .. autosummary::
    :toctree: ../_autosummary/
@@ -141,7 +160,8 @@ Bandgap-narrowing models for heavily doped semiconductors.
 Effective Density Of States (DOS)
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-Effective density-of-states models for the conduction and valence bands.
+``SemiconductorMedium.N_c`` and ``N_v`` take a model of the effective density
+of states. ``DualValleyEffectiveDOS`` is supported only by the accelerated solver.
 
 .. autosummary::
    :toctree: ../_autosummary/
@@ -155,7 +175,7 @@ Effective density-of-states models for the conduction and valence bands.
 Energy Bandgap
 ^^^^^^^^^^^^^^
 
-Temperature dependence of the semiconductor energy bandgap.
+``SemiconductorMedium.E_g`` takes a model of the band gap.
 
 .. autosummary::
    :toctree: ../_autosummary/
@@ -167,8 +187,8 @@ Temperature dependence of the semiconductor energy bandgap.
 Charge Carrier Properties
 ------------------------------------
 
-Models describing how the optical properties of a medium change with the local
-carrier concentration.
+These models describe how the optical properties of a medium change with the
+local carrier concentration.
 
 .. autosummary::
    :toctree: ../_autosummary/

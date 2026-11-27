@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from flexcompute.core._migration.solver.component_modeler.schema import (
+from flexcompute.solver.component_modeler.schema import (
     ComponentModelerTaskInput,
 )
 

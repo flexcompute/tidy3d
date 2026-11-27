@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING, Any, ClassVar
 import numpy as np
 from pydantic import Field, field_validator, model_validator
 
-from tidy3d._runtime import always_validate, fast_validation_active
+from tidy3d._runtime import always_validate
 from tidy3d.components.base import cached_property
 from tidy3d.components.boundary import BoundarySpec
 from tidy3d.components.geometry.base import Box
@@ -29,7 +29,6 @@ from tidy3d.components.source.field import ModeSource
 from tidy3d.components.types import Direction, EMField, FreqArray
 from tidy3d.components.types.base import TYPE_TAG_STR, discriminated_union
 from tidy3d.components.types.mode_spec import ModeSpecType
-from tidy3d.components.validators import validate_colocated_integration
 from tidy3d.constants import C_0
 from tidy3d.em.translate import data_to_tidy3d
 from tidy3d.exceptions import SetupError, ValidationError
@@ -173,8 +172,6 @@ class ModeSimulation(AbstractYeeGridSimulation):
         "fields to Yee cell positions for integration.",
     )
 
-    _colocated_integration_validator = validate_colocated_integration()
-
     conjugated_dot_product: bool = Field(
         default=True,
         title="Conjugated Dot Product",
@@ -263,18 +260,9 @@ class ModeSimulation(AbstractYeeGridSimulation):
     @model_validator(mode="after")
     @always_validate
     def _run_after_validators(self) -> Self:
-        """Run post-init validations in an explicit, dependency-aware order."""
+        """Fold the boundaries of zero-size axes; core runs every check of the simulation."""
         # Folded here because `_as_fdtd_sim` and the grid read the folded `boundary_spec`.
         normalize_boundaries_for_zero_dims(self, warn_on_change=False)
-        if fast_validation_active():
-            # fast mode keeps only the fold; every other call in this chain checks and would be
-            # skipped by the class-level guard
-            return self
-        self._structures_not_at_edges()
-        self._validate_scene()
-        super()._run_after_validators()
-        self._validate_record_in_pml_unsupported()
-        self._validate_mode_solver()
         return self
 
     @cached_property
@@ -295,15 +283,15 @@ class ModeSimulation(AbstractYeeGridSimulation):
             data_size[monitor.name] = float(size)
         return data_size
 
-    def _validate_mode_solver(self) -> Self:
-        _ = self._mode_solver
-        return self
-
     @cached_property
     def _mode_solver(self) -> ModeSolver:
         """Convert the :class:`.ModeSimulation` to a :class:`.ModeSolver`."""
         kwargs = {key: getattr(self, key) for key in MODE_SIM_MODE_SOLVER_SHARED_ATTRS}
-        return self._mode_solver_type(simulation=self._as_fdtd_sim, **kwargs)
+        # The core rules ran the mode solver's checks when the simulation was validated and
+        # logged their warnings then, so this first build, in a plot, a pre-upload check or a
+        # run, stays quiet, as `_as_fdtd_sim` does.
+        with log.suppress_output():
+            return self._mode_solver_type(simulation=self._as_fdtd_sim, **kwargs)
 
     @supports_local_subpixel
     def run_local(self) -> ModeSimulationData:
@@ -726,12 +714,17 @@ class ModeSimulation(AbstractYeeGridSimulation):
         return self._mode_solver.plot_pml(ax=ax)
 
     def validate_pre_upload(self) -> None:
-        if has_protected_media(self) and self.monitors:
-            self._raise_validation_error_at_loc(
-                "Protected media do not support ModeSimulation.monitors. "
-                "ModeSimulation monitor outputs are material/permittivity observations.",
-                "monitors",
-                0,
-            )
-        super().validate_pre_upload()
-        self._mode_solver.validate_pre_upload()
+        if has_protected_media(self):
+            if self.monitors:
+                self._raise_validation_error_at_loc(
+                    "Protected media do not support ModeSimulation.monitors. "
+                    "ModeSimulation monitor outputs are material/permittivity observations.",
+                    "monitors",
+                    0,
+                )
+            from tidy3d.em.translate.mode.validation import validate_protected_payload_bindings
+
+            validate_protected_payload_bindings(self)
+        from tidy3d.em.translate.mode.validation import validate_pre_upload
+
+        validate_pre_upload(self)

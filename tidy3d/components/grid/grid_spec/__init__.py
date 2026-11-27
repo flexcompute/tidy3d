@@ -2,14 +2,7 @@
 
 from __future__ import annotations
 
-from flexcompute.core._migration.em.grid.schema.validation_schema import (
-    MIN_GRID_SPACING,
-    UNITS_HELP_URL,
-)
-
-from tidy3d.components.grid.corner_finder import CornerFinderSpec
-
-from .constants import (
+from flexcompute.em.grid.constants import (
     DEFAULT_REFINEMENT_FACTOR,
     DL_MIN_FROM_GAPS_FRACTION,
     GAP_MESHING_TOL,
@@ -17,8 +10,14 @@ from .constants import (
     INPLANE_OVERRIDE_UNION_MAX_ITERS,
     MIN_STEP_BOUND_SCALE,
     CornersAndConvexity,
-    _GeneratedGridSizeError,
 )
+from flexcompute.em.grid.schema.validation_schema import (
+    MIN_GRID_SPACING,
+    UNITS_HELP_URL,
+)
+
+from tidy3d.components.grid.corner_finder import CornerFinderSpec
+
 from .grid_1d import (
     AbstractAutoGrid,
     AutoGrid,
@@ -54,5 +53,4 @@ __all__ = [
     "LayerRefinementSpec",
     "QuasiUniformGrid",
     "UniformGrid",
-    "_GeneratedGridSizeError",
 ]

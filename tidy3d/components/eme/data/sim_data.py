@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 import xarray as xr
+from flexcompute.em.numerical.raw.mode import trial_basis_mode_inds
 from pydantic import Field
 
 from tidy3d.components.base import cached_property
@@ -250,32 +251,6 @@ def _force_integration_convention(
     if bool(current) == colocated:
         return modes
     return modes.updated_copy(monitor=monitor.updated_copy(use_colocated_integration=colocated))
-
-
-def _trial_basis_mode_inds(s_block: DataArray, sweep_index: int, f: np.ndarray) -> list[int]:
-    """Port-mode indices kept in an S-matrix block's trial basis at ``sweep_index``.
-
-    A port mode is dropped when its S-matrix diagonal is NaN -- a sweep-truncated
-    sentinel or an increasing-/``ModeSortSpec``-filtered mode. The modes that remain
-    (finite on the diagonal at every rebased frequency) are exactly the
-    ``keep_mode_inds`` ``smatrix_in_basis`` uses; ``field_in_basis`` rebases through the
-    same trial basis so filtered modes don't leak into the result and dropped modes
-    aren't mistaken for incomplete data. The block is sliced to the rebased frequencies
-    ``f`` first (as ``smatrix_in_basis`` does), so a mode dropped only at some other
-    simulation frequency is not removed here. This sweep is then selected by position
-    (robust to an unlabeled ``sweep_index`` dimension) -- collapsing the NaN mask over
-    sweeps would drop modes that other sweeps dropped. The mode axis is last after
-    ``np.diagonal``, so the remaining NaN check reduces over the rebased frequencies.
-    """
-    s_block = s_block.sel(f=f)
-    if "sweep_index" in s_block.dims:
-        s_block = s_block.isel(sweep_index=sweep_index)
-    diag_nan = np.isnan(np.diagonal(s_block.to_numpy(), axis1=-2, axis2=-1))
-    return [
-        int(mode_index_value)
-        for pos, mode_index_value in enumerate(s_block.mode_index_in.values)
-        if not diag_nan[..., pos].any()
-    ]
 
 
 def _port_expansion_coeffs(overlaps: DataArray, port_gram: DataArray) -> DataArray:
@@ -1000,7 +975,8 @@ class EMESimulationData(AbstractYeeGridSimulationData):
         f1 = _basis_freqs(modes1) if modes1_provided else self.smatrix.S11.f.values
         f2 = _basis_freqs(modes2) if modes2_provided else self.smatrix.S22.f.values
 
-        f = np.array(sorted(set(f1).intersection(f2).intersection(self.simulation.freqs)))
+        stored_freqs = self.smatrix.S11.f.values
+        f = np.array(sorted(set(f1).intersection(f2, self.simulation.freqs, stored_freqs)))
         if f.size == 0:
             raise SetupError(
                 "The provided mode data shares no frequencies with the stored "
@@ -1112,21 +1088,15 @@ class EMESimulationData(AbstractYeeGridSimulationData):
                 _interp_to_f(modes2, gn, interp_spec2, f).sel(f=f).to_numpy()
             )
 
-        for sweep_index in sweep_indices:
+        for sweep_position, sweep_index in enumerate(sweep_indices):
             S11 = self.smatrix.S11.sel(f=f, sweep_index=sweep_index)
             S12 = self.smatrix.S12.sel(f=f, sweep_index=sweep_index)
             S21 = self.smatrix.S21.sel(f=f, sweep_index=sweep_index)
             S22 = self.smatrix.S22.sel(f=f, sweep_index=sweep_index)
 
-            # Keep only port modes present at this sweep point. Drops are
-            # frequency-independent in EME (per cell, not per frequency), so
-            # collapsing over f with .any keeps the kept block rectangular.
-            diag1_nan = np.isnan(np.diagonal(S11.to_numpy(), axis1=-2, axis2=-1)).any(axis=0)
-            diag2_nan = np.isnan(np.diagonal(S22.to_numpy(), axis1=-2, axis2=-1)).any(axis=0)
-            keep_inds1 = np.where(~diag1_nan)[0]
-            keep_inds2 = np.where(~diag2_nan)[0]
-            keep_mode_inds1 = [S11.mode_index_in[i] for i in keep_inds1]
-            keep_mode_inds2 = [S22.mode_index_in[i] for i in keep_inds2]
+            # Use the same active port-mode labels as field_in_basis.
+            keep_mode_inds1 = trial_basis_mode_inds(S11, sweep_index, f)
+            keep_mode_inds2 = trial_basis_mode_inds(S22, sweep_index, f)
 
             if modes1_provided:
                 S11 = S11.sel(mode_index_in=keep_mode_inds1, mode_index_out=keep_mode_inds1)
@@ -1253,10 +1223,10 @@ class EMESimulationData(AbstractYeeGridSimulationData):
             if G2_inv is not None:
                 S21_np = np.einsum("fij,fjk->fik", G2_inv, S21_np)
                 S22_np = np.einsum("fij,fjk->fik", G2_inv, S22_np)
-            data11[:, sweep_index, :, :] = S11_np
-            data12[:, sweep_index, :, :] = S12_np
-            data21[:, sweep_index, :, :] = S21_np
-            data22[:, sweep_index, :, :] = S22_np
+            data11[:, sweep_position, :, :] = S11_np
+            data12[:, sweep_position, :, :] = S12_np
+            data21[:, sweep_position, :, :] = S21_np
+            data22[:, sweep_position, :, :] = S22_np
 
         coords11 = {
             "f": f,
@@ -1349,13 +1319,19 @@ class EMESimulationData(AbstractYeeGridSimulationData):
         )
 
         def frequencies(basis: FieldData | ModeData) -> np.ndarray:
+            stored_freqs = self.smatrix.S11.f.values if self.smatrix is not None else field_freqs
             freqs = np.array(
-                sorted(set(_basis_freqs(basis)).intersection(field_freqs, self.simulation.freqs))
+                sorted(
+                    set(_basis_freqs(basis)).intersection(
+                        field_freqs, self.simulation.freqs, stored_freqs
+                    )
+                )
             )
             if freqs.size == 0:
                 raise SetupError(
                     "The provided mode data shares no frequencies with the stored field "
-                    "data and the simulation; cannot change basis on an empty frequency set."
+                    "data, the simulation, and any scattering matrix used for the change "
+                    "of basis; cannot change basis on an empty frequency set."
                 )
             return freqs
 
@@ -1543,11 +1519,11 @@ class EMESimulationData(AbstractYeeGridSimulationData):
             }
 
         # populate the arrays
-        for sweep_index in sweep_indices:
+        for sweep_position, sweep_index in enumerate(sweep_indices):
             if modes_provided:
                 # Use the same active trial basis as smatrix_in_basis at this sweep.
                 keep_inds = (
-                    _trial_basis_mode_inds(
+                    trial_basis_mode_inds(
                         self.smatrix.S11 if port_index == 0 else self.smatrix.S22, sweep_index, f
                     )
                     if self.smatrix is not None
@@ -1556,11 +1532,13 @@ class EMESimulationData(AbstractYeeGridSimulationData):
                 overlaps = coefficients(keep_inds)
 
             for field_key, field_comp in field.field_components.items():
-                field_comp_data = field_comp.sel(f=f).to_numpy()
+                field_comp_selected = field_comp.sel(
+                    f=f, sweep_index=sweep_index, eme_port_index=port_index
+                )
                 if modes_provided:
                     # we loop here to avoid memory issues from broadcasting
-                    field_data[field_key][..., sweep_index, 0, :] = 0
-                    field_mode_inds = [int(m) for m in field_comp.mode_index.values]
+                    field_data[field_key][..., sweep_position, 0, :] = 0
+                    field_mode_inds = [int(m) for m in field_comp_selected.mode_index.values]
                     if keep_inds is None:
                         iter_inds = field_mode_inds
                     else:
@@ -1576,10 +1554,9 @@ class EMESimulationData(AbstractYeeGridSimulationData):
                                 "covering all trial-basis modes before calling 'field_in_basis'."
                             )
                         iter_inds = keep_inds
-                    for mode_index_old in iter_inds:
-                        field_comp_curr = field_comp_data[
-                            ..., sweep_index, port_index, mode_index_old
-                        ]
+                    field_comp_data = field_comp_selected.sel(mode_index=iter_inds).to_numpy()
+                    for mode_position, mode_index_old in enumerate(iter_inds):
+                        field_comp_curr = field_comp_data[..., mode_position]
                         overlap = overlaps.sel(mode_index_1=mode_index_old).to_numpy()
                         # iter_inds holds only active trial-basis modes (dropped ones are
                         # excluded via keep_inds), so an all-NaN field slice here is
@@ -1596,13 +1573,13 @@ class EMESimulationData(AbstractYeeGridSimulationData):
                         # -> raise rather than silently drop its contribution (matches
                         # smatrix_in_basis and the changelog).
                         _require_finite(overlap)
-                        field_data[field_key][..., sweep_index, 0, :] += (
+                        field_data[field_key][..., sweep_position, 0, :] += (
                             field_comp_curr[..., None] * overlap[None, None, None, :, :]
                         )
                 else:
-                    field_data[field_key][..., sweep_index, 0, :] = field_comp_data[
-                        ..., sweep_index, port_index, :
-                    ]
+                    field_data[field_key][..., sweep_position, 0, :] = (
+                        field_comp_selected.to_numpy()
+                    )
 
         for field_key in field.field_components.keys():
             new_fields[field_key] = EMEScalarFieldDataArray(

@@ -9,342 +9,236 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 <!-- towncrier release notes start -->
 
-## [2.13.0.dev1] - 2026-11-04
+## [2.13.0] - 2026-11-27
 
 ### Added
 
-- Added `EMEModeSolverMonitor.direction`, `EMESimulationData.port_modes_backward` and directional basis conversion for EME cells with distinct forward and backward modes.
-- For EME results with `port_modes_backward`, `smatrix_in_basis` requires paired forward/backward bases per changed port, while `field_in_basis` also accepts a basis matching the excitation direction; these conversions require `tidy3d-extras` and an EME license.
-- `CurrentBC` now drives charge contacts by total terminal current and solves their potentials, with support for multiple current-driven contacts, ohmic and Schottky contacts, and one swept `DCCurrentSource.current` on the accelerated charge solver.
-- Current-driven contacts support small-signal analysis as open circuits, except isolated zero-current contacts, which must be the only current-driven contact and warn that their potential depends on the initial state.
-- An ohmic `CurrentBC` may share a placement with `SurfaceRecombinationBC` or reach a heterojunction, but cannot do both; a nonzero current on a contact with no path to another contact is rejected.
-- Current-sweep results are indexed by the solved potential of the swept contact.
-- Added loss current density `Jx_loss`/`Jy_loss`/`Jz_loss` on `FieldStructureData` and `colocate_loss_current_density(...)` to place the components on common coordinates.
-- Added `ProtectedDopingRef` for hosted charge simulations with surrogate-only local previews and encrypted doping profiles carried in HDF5; optical simulations and mode calculations ignore these references.
-- Hosted charge runs with `ProtectedDopingRef` require the accelerated solver and at least two voltage points, allow only whole-domain `SteadyCapacitanceMonitor` recording, and omit solver logs and residual/CFL traces.
-- Added `SimulationData.specific_absorption_rate(...)` and `specific_absorption_rate_from_densities(...)` for point SAR in W/kg using a `FieldStructureMonitor` and material mass densities.
-- SAR calculations require mass densities for absorbing media, supplied by their heat media or explicitly in kg/um^3; 2D materials, lumped elements and automatic PEC frames contribute zero.
-- Added `ProtectedOpticalMediumRef` for hosted FDTD and `ModeSimulation` with surrogate-only local previews and encrypted HDF5 payloads; JSON/YAML contain placeholders, and local solving, adjoint workflows and result renormalization are unsupported.
-- Added `SurfaceFieldStructureMonitor` and `SurfaceFieldStructureData` for surface fields and electromagnetic surface-loss density on PEC and lossy-metal structures, including symmetry and overlap with 2D materials, lumped elements and automatic PEC frames.
-- Added `SimulationData.per_structure_loss(...)` for surface and volumetric electromagnetic losses by structure in 3D; supply the corresponding monitors at matching frequencies, with unsampled losses reported as NaN.
-- Added `ModeStructureMonitor`, `ModeStructureData` and `ModeSimulationData.field_structure(...)`, `optical_generation(...)` and `per_component_optical_generation(...)` for structure-resolved mode optical generation; the monitor requires `colocate=False` and all three electric-field components.
-- Added experimental meshing for 3D heat, charge and conduction simulations through `mesher="experimental"` on unstructured grid specifications; `AutoUnstructuredGrid` is unsupported.
-- The `TriangleMesh` constructors `from_stl`, `from_trimesh`, `from_triangles`, `from_vertices_faces`, `from_height_grid` and `from_height_function` take `remove_degenerate_faces` to remove near-zero-area triangles before building the mesh.
-- Added automatic differentiation for `GeometryArray` base-geometry parameters, instance offsets and invertible instance transforms, and for geometry parameters and invertible affine matrices in `Transformed`.
-- Added autograd support for `PolySlab.bulges`, and for `vertices` and `slab_bounds` of arc-containing `PolySlab`s, when `sidewall_angle=0` and `dilation=0`.
-- Added `LombardiSurfaceDependence` through `CaugheyThomasMobility.surface_dependence` and `MasettiMobility.surface_dependence` for accelerated charge simulations; these models now serialize the field, so new files do not load in older clients.
-- Added `TransferredElectronFieldDependence`, a high-field mobility model with the negative differential mobility of direct-gap III-V semiconductors, driven by the electric field or the quasi-Fermi gradient and selectable through `field_dependence` alongside `CanaliFieldDependence` (accelerated charge solver only).
-- Added autograd gradients for supported `ThinLensBeam` parameters and `ThinLensOverlapMonitor` amplitudes in fixed homogeneous, isotropic, lossless plane media.
-- Added `AlloyMobility`, the low-field mobility of a III-V alloy harmonically interpolated between two `CaugheyThomasMobility` end members by mole fraction, with an optional alloy-scattering term (accelerated charge solver only).
-- Added temperature-dependent thermal conductivity and heat capacity on `SolidMedium`, including anisotropic conductivity and `InversePolynomialConductivity.from_resistivity(...)` for thermal-resistivity fits.
-- Temperature-dependent thermal properties support heat simulations with conduction heat sources and accelerated self-heating charge simulations; models are clamped to `temperature_range`, and heat capacity has no effect in steady charge analyses.
-- `SteadyGenerationRecombinationData` now reports active `shockley_reed_hall`, `auger`, `radiative`, `band_to_band_tunneling` and `distributed_generation` rates alongside `impact_ionization`, summing to `net_recombination`.
-- Added quasi-Fermi-gradient-driven velocity saturation through `CanaliFieldDependence.driving_force` and `reference_density` on the accelerated charge solver; the default remains `"electric_field"`, and quasi-Fermi-driven DC solves may take up to twice as long.
-- `CanaliFieldDependence` now serializes `driving_force`, so files written by this version do not load in older clients.
-- Added `HeterojunctionSurfaceShockleyReedHallRecombination` and `HeterojunctionCaptureSide` for interface-trap recombination at a heterojunction, with per-side capture velocities.
-- Added `LVSRunner` and `LVSResults` to the KLayout plugin for running KLayout's layout versus schematic (LVS) checks and loading their results.
-- Added `Simulation.check_ports_reach_pml()` to identify mode ports whose connected structures do not span the absorbing layer, accounting for extrusion and grouped or unioned geometries.
-- Set `config.validation.check_ports_reach_pml=True` for pre-upload mode-port warnings in full validation; warnings are disabled by default and skipped in fast mode, while the helper remains callable in any validation mode.
-- Added second-order subpixel-smoothed projection through `smoothed_projection(..., order=2)` and `projection="ssp2"` in autograd and inverse-design filter-and-project helpers.
-- Filter-and-project helpers also accept `projection="ssp1"` and periodic SSP derivatives with `padding="wrap"`; the design plugin requires 2D grids with equal physical cell spacing.
-- Added `AnisotropicPermittivity` for charge media on the accelerated solver, with principal values and rotation or `from_components(...)` tensor construction and plotting of global-frame components.
-- For strongly anisotropic charge permittivity, `linear_solver="direct"` is recommended; conduction simulations still require scalar permittivity.
-- The accelerated charge solver warns when the `MasettiMobility` formula is not positive at some nodes for the local temperature and doping, where it sets the mobility to zero.
-- Added `FieldStructureTimeMonitor` and `FieldStructureTimeData` for time-domain fields, static-conductivity loss current and power density, and instantaneous per-structure loss through `SimulationData.per_structure_loss(...)`.
-- Time-domain loss reports NaN with a warning for lossy dispersive or nonlinear media and for surface-impedance metals without surface-loss recording; fully anisotropic and time-modulated media are unsupported.
-- Added `record_in_pml=False` to field, medium, permittivity, flux and field-projection monitors to exclude PML/absorber layers from recordings and integration surfaces; the default is `True`, and the option is unavailable in `EMESimulation` and `ModeSimulation`.
-- On the accelerated charge solver, a self-heating charge simulation now accepts `AnisotropicConductivity`, `RadiationBC`, a `ConvectionBC` with a positive `emissivity`, `ThermalContactResistance` except between two semiconductors or on a conductor, and `SolidMedium.velocity` except on a semiconductor.
-- Added company shared workspace selection through `config.workspace.default` and helpers to move or duplicate tasks, list workspaces and members, and inspect activity; private remains the default workspace.
-- `Simulation` accepts `LumpedVoltageSource`, the ideal voltage source FlexRF provides, and before upload rejects one that cannot set its voltage where the grid places it.
-- Added `bh_strategy`, `velocity_clamp` and `init_velocity` to `tidy3d.plugins.design.MethodParticleSwarm`, exposing the pyswarms boundary handling, velocity clamp and initial swarm velocities.
-- Added `ChargeToleranceSpec.linear_rel_tol`, the factor by which the iterative linear solver reduces the residual of the linear system at each nonlinear iteration of a charge simulation (default `1e-2`).
-- Log remote simulation cache hits when `verbose=True` and correctly report their zero cost.
-- `SurfaceFieldTimeMonitor` now accepts `sampling_dt` and `num_samples` to set its recording cadence in physical time or as a sample count, like `FieldTimeMonitor` and `FluxTimeMonitor`.
-- With the accelerated charge solver, `SelberherrImpactIonization(formulation="GradQuasiFermi")` now also runs with self-heating and prescribed-temperature analyses (`SteadyChargeDCAnalysis`, `SSACAnalysis`), evaluating the quasi-Fermi levels at the local lattice temperature.
-- Added incomplete dopant ionization through `SemiconductorMedium.donor_ionization` and `acceptor_ionization`, with `PearsonBardeenIonization`, `AltermattSchenkIonization`, `MultiSiteIonization` and `SteadyDopingMonitor` on the accelerated charge solver.
-- Incomplete-ionization capacitance includes carriers bound to dopants, and `SlotboomBandGapNarrowing` preserves its fitted equilibrium minority-carrier density; media without an ionization model are unchanged.
-- Added `DeviceCharacteristics.ac_photocurrent_voltage`, `ac_admittance_voltage` and `ac_capacitance_voltage` for accelerated charge small-signal analyses, reporting the response at the `SSACVoltageSource` contact versus bias and frequency.
-- With `DistributedGeneration`, `ac_photocurrent_voltage` reports short-circuit photocurrent per unit generation-modulation depth for photodetector responsivity and transit-limited bandwidth calculations.
-- Added Pockels and DC Kerr electro-optic perturbations through `ElectroOpticPerturbation` and `PerturbationAnisotropicMedium`, using `perturbed_mediums_copy(electric_field=...)`; only diagonal impermeability changes in simulation coordinates are applied.
+- Added `SafeUpdate` and `BacktrackingSafeUpdate` to autograd optimization for enforcing parameter bounds and recovering invalid updates, including arrays with different memory layouts.
+- Added `downsample(...)` on spatial and unstructured datasets to resample fields onto a coarser Cartesian grid.
+- Added `BatchedDRCChecker` for hierarchical KLayout checks and `max_results_per_cell` controls for running and loading DRC results.
+- Added `downsample_dl` to `Scene.perturbed_mediums_copy` and `Simulation.perturbed_mediums_copy` to reduce the size of perturbed custom media.
+- Added `AutoUnstructuredGrid` for automatic TCAD mesh sizing, interface refinement and manual region/line refinements, with helpers for migrating `DistanceUnstructuredGrid` settings.
+- Field-projection monitors, including `DirectivityMonitor`, now support `use_colocated_integration=False` for integration on native field coordinates, including spatially downsampled data.
+- Added multi-mode absorption through a tuple-valued `ModeABCBoundary.mode_index` on `InternalAbsorber`, with dominant-mode selection and effective-index tolerance; keep at least two grid cells between the absorber and its sampled domain boundary.
+- Added `sampling_dt` and `num_samples` recording controls to field, flux and surface-field time monitors as alternatives to `interval`; omitted cadence records every time step and can be changed directly with `updated_copy(...)`.
+- Added `FieldStructureMonitor` and `FieldStructureData` for electric/displacement fields, absorbed power and structure-resolved optical generation, including per-component results on native field grids and overlap with 2D materials and lumped elements.
+- Added experimental `"pca"`, `"temporal"` and `"auto"` adjoint field-source reduction modes through `config.adjoint.field_source_reduction_mode`, including simulations with symmetry; energy coverage controls compression accuracy.
+- Added `SelberherrImpactIonization(formulation="GradQuasiFermi")` on the accelerated charge solver for isothermal, self-heating and prescribed-temperature DC and small-signal analyses.
+- Added `SelfHeatingMonitor` and `SelfHeatingData` for conduction/isothermal-charge heating and coupling to a separate heat solve; use these instead of `HeatFromElectricSource` in isothermal charge simulations.
+- `SteadyChargeDCAnalysis.temperature` now accepts a spatial temperature field on the accelerated charge solver, enabling prescribed-temperature simulations and manual charge/heat iteration.
+- Added `SteadyGenerationRecombinationMonitor` with net recombination and per-mechanism rates for all active mechanisms, including impact ionization, tunneling and distributed generation.
+- Added `TIDY3D_EXECUTION_FLEXCREDIT_LIMIT`, `FlexCreditLimitExceededError` and `web.execution_flexcredit_status()` for limiting cumulative estimated cloud-execution costs before tasks start.
+- Added `CanaliFieldDependence` velocity saturation and electric-field or quasi-Fermi-gradient driving forces on the accelerated charge solver; quasi-Fermi-driven DC solves can take up to twice as long.
+- Added structural preprocessing-cache reuse for compatible FDTD simulations and dipole-emission studies through `store_preprocess_cache=True` and producer task IDs in `parent_tasks`.
+- Added `MethodZip` for pairing parameter-sweep values by index, rejecting unequal parameter-list lengths.
+- Added `HurkxTrapAssistedTunneling` through the `field_enhancement` of bulk and surface Shockley-Read-Hall recombination models on the accelerated charge solver.
+- Added line and point monitors to charge simulations, returning bias-resolved Cartesian data; electric-field, current-density and capacitance monitors still require two nonzero dimensions.
+- `UnsteadyHeatAnalysis.initial_temperature` now accepts a finite spatial temperature field, using `background_temperature` outside its bounds for cooling and heater-shutoff analyses.
+- Added `HeatChargeSimulation.linear_solver` selection for direct or iterative solving; the CPU charge solver always solves directly, while iterative accelerated solves can reduce memory use.
+- The selected accelerated charge linear solver applies to both DC and small-signal systems; some isolated doped regions or negative-differential-mobility cases require the direct small-signal solver.
+- Added `SteadyConvergenceData.cfl_history` for inspecting charge-sweep convergence alongside residual histories, with warnings when nonconverged biases reach a CFL bound.
+- Added `Pc` and `mu_min2` parameters to `MasettiMobility` for boron-doped silicon, with defaults preserving existing results.
+- Added autograd support for uniform `Lorentz`, `Drude`, `Debye` and `Sellmeier` medium parameters and corrected gradients of dispersive poles and residues.
+- Added `EMEModeSolverMonitor.direction` and `EMESimulationData.port_modes_backward`; directional `smatrix_in_basis` requires paired forward/backward bases, while `field_in_basis` also accepts an excitation-matched basis; these conversions require `tidy3d-extras` and an EME license.
+- Added current-driven charge contacts through `CurrentBC`, supporting multiple contacts, ohmic/Schottky models and one current sweep; currents are whole-device amperes, or amperes per micron of depth in 2D, and sweep results use the solved contact potential.
+- Current-driven contacts act as open circuits in small-signal analyses, which exclude isolated zero-current contacts; ohmic contacts support surface recombination or heterojunction placement, but not both.
+- Added loss-current-density outputs on `FieldStructureData` and SAR helpers `SimulationData.specific_absorption_rate(...)` and `SimulationData.specific_absorption_rate_from_densities(...)`; surface-only materials, lumped elements and automatic PEC frames contribute zero, and absorbing volume media require mass densities.
+- Added `ProtectedDopingRef` for hosted accelerated charge simulations with surrogate previews and encrypted HDF5 data; use `web.run()` or `web.Job`, a voltage sweep of at least two points and whole-domain capacitance monitors.
+- Added `ProtectedOpticalMediumRef` for hosted FDTD and mode simulations with surrogate previews and encrypted HDF5 payloads; local solving, adjoint workflows and result renormalization are unsupported.
+- Added `SurfaceFieldStructureMonitor` and `SimulationData.per_structure_loss(...)` for surface and volumetric electromagnetic losses by structure, including symmetry; supply matching monitor frequencies, with unsampled losses reported as NaN.
+- Added `ModeStructureMonitor` and mode-result optical-generation helpers; the monitor requires `colocate=False` and all electric-field components.
+- Added experimental meshing for 3D heat, charge and conduction simulations through `mesher="experimental"`; `AutoUnstructuredGrid` is unsupported.
+- Added automatic differentiation for `GeometryArray` geometry, instance offsets and invertible transforms, and for geometry parameters and invertible affine matrices in `Transformed`.
+- Added autograd support for `PolySlab.bulges` and arc-containing slab vertices and bounds when `sidewall_angle=0` and `dilation=0`.
+- Added `LombardiSurfaceDependence` for surface mobility degradation through `CaugheyThomasMobility.surface_dependence` and `MasettiMobility.surface_dependence` on the accelerated charge solver.
+- Added `TransferredElectronFieldDependence` for negative differential mobility in direct-gap III-V semiconductors on the accelerated charge solver.
+- Added autograd support for `ThinLensBeam` parameters and `ThinLensOverlapMonitor` amplitudes in fixed homogeneous, isotropic, lossless media.
+- Added `AlloyMobility` for III-V alloy mobility interpolated between two `CaugheyThomasMobility` models, with optional alloy scattering, on the accelerated charge solver.
+- Added temperature-dependent thermal conductivity and heat capacity to `SolidMedium` for heat and accelerated self-heating charge simulations, with range clamping and thermal-resistivity-fit construction; heat capacity has no effect in steady analyses.
+- Added `HeterojunctionSurfaceShockleyReedHallRecombination` and `HeterojunctionCaptureSide` for interface-trap recombination with per-side capture velocities.
+- Added `LVSRunner` and `LVSResults` for KLayout layout-versus-schematic checks.
+- Added `Simulation.check_ports_reach_pml()` and opt-in `config.validation.check_ports_reach_pml` warnings for mode ports whose connected structures do not span the absorbing layer.
+- Added second-order subpixel-smoothed projection to autograd and inverse-design filter-and-project helpers, including SSP1/SSP2 selection and periodic derivatives; the design plugin requires equally spaced 2D grids.
+- Added `AnisotropicPermittivity` for charge media and tensor-component plotting on the accelerated solver; strongly anisotropic cases should use `linear_solver="direct"`, and conduction simulations still require scalar permittivity.
+- Added `FieldStructureTimeMonitor` for time-domain fields and static-conductivity loss current, power density and per-structure loss; unsupported lossy dispersive/nonlinear media report NaN, while fully anisotropic and time-modulated media are rejected.
+- Added `record_in_pml=False` to field, medium, permittivity, flux and projection monitors to exclude absorbing layers from recordings and integration surfaces; the default remains `True`, and mode/EME simulations do not support this option.
+- Accelerated self-heating charge simulations now support anisotropic thermal conductivity, radiation/convection, solid velocity and thermal contact resistance, subject to interface restrictions.
+- Added shared-company workspace selection through `config.workspace.default` and helpers for moving, copying and inspecting tasks, workspaces, members and activity; private remains the default workspace.
+- Added `LumpedVoltageSource` support to `Simulation`, with validation that the source can impose its voltage on the simulation grid.
+- Added boundary handling, velocity clamping and initial-velocity controls to `MethodParticleSwarm`.
+- Added `ChargeToleranceSpec.linear_rel_tol` for the iterative charge-solver tolerance, defaulting to `1e-2`.
+- Added incomplete dopant ionization through `donor_ionization`, `acceptor_ionization`, Pearson-Bardeen/Altermatt-Schenk/multi-site models and `SteadyDopingMonitor`, including bound-carrier capacitance on the accelerated charge solver.
+- Added small-signal photocurrent, admittance and capacitance outputs to `DeviceCharacteristics` on the accelerated charge solver, including photocurrent per unit generation-modulation depth for photodetector response calculations.
+- Added Pockels and DC Kerr electro-optic perturbations through `ElectroOpticPerturbation` and `PerturbationAnisotropicMedium`; only diagonal impermeability changes in simulation coordinates are applied.
+- Added `charge_material_library` with semiconductor, insulator and metal parameter sets for charge simulations, used through `MultiPhysicsMedium`.
+- Added experimental minimum length-scale constraints for filtered and projected densities, `LengthScaleConstraint` and `make_length_scale_constraint` in `tidy3d.plugins.autograd`, with eroded and dilated thresholds derived for the 2D conic filter. They take the result of the new `FilterAndProject.evaluate`, which returns the projected design together with the filtered field and the `beta` and `eta` used.
 
 ### Changed
 
-- When passing `field_dependence` as a dictionary to a mobility model, include `"type": "CanaliFieldDependence"` or `"type": "TransferredElectronFieldDependence"`; passing model objects and loading saved simulations are unaffected.
-- When passing `SurfaceRecombinationBC.model` as a dictionary, include `"type": "SurfaceShockleyReedHallRecombination"` or `"type": "HeterojunctionSurfaceShockleyReedHallRecombination"`; passing model objects and loading saved simulations are unaffected.
-- On EME results without backward port modes, `smatrix_in_basis` and `field_in_basis` now reject a single backward basis; local EME requires forward mode data and rejects cells with non-diagonal `FullyAnisotropicMedium`, which should be run on the server.
-- `SemiconductorMedium` materials whose `N_c`, `N_v`, `E_g` and `electron_affinity` agree within a 1e-12 relative tolerance, including ones that differ only in `attrs` or in the form of an equal effective DOS, now meet as a same-material junction, which accepts `SurfaceShockleyReedHallRecombination` and has no thermionic emission.
-- A self-heating `SteadyChargeDCAnalysis` or `SSACAnalysis` no longer requires a `TemperatureMonitor`, and warns when no `TemperatureBC` or `ConvectionBC` removes the heat or a semiconductor has no `heat` medium.
-- Sped up autograd tracer detection for models containing large numeric data arrays.
-- Updated EME FlexCredit, runtime, memory and storage estimates for anisotropic cells requiring distinct forward and backward modes, including frequency interpolation.
-- `CurrentBC.source` now specifies total terminal current in amperes, or amperes per micron of device depth in 2D, and symmetry applies to the whole-device current rather than a manually reduced current.
-- An isothermal or prescribed-temperature charge analysis now warns about heat boundary conditions and heat sources, which it never applied.
-- Sped up loading individual monitors from large result files.
-- Rejected `symmetry` along the zero-size axis of a 2D `HeatChargeSimulation`, which the solvers could not mesh.
-- A charge simulation now rejects a semiconductor whose electron and hole mobility models are of different types, which the solver refused only after submission.
-- On the accelerated charge solver, a missing `electron_affinity` that decides the band offset between two semiconductors now warns.
-- A `SemiconductorMedium.R` that lists a mechanism twice, except `DistributedGeneration`, now warns that only one entry is used.
-- Multifrequency diffraction objectives in periodic simulations can now share adjoint runs when their in-plane wavevectors match.
-- Reduced Tidy3D import time, including in the web GUI.
-- Sped up autograd gradient computation and reduced its peak memory for `CustomMedium` gradients.
-- Sped up structure plots (`plot`, `plot_eps`, and heat/charge property plots) for scenes with many structures or large `GeometryGroup`s.
-- `HeatChargeSimulation` warns when all its contact entries name one metal structure with one source, since the charge simulation then has a single terminal.
-- `FieldStructureMonitor` now supports overlap with 2D materials, lumped elements and automatic PEC frames; lumped elements and PEC frames use `structure_index=-2`.
-- A self-heating charge simulation now warns that the heat medium of a `ChargeConductorMedium` is not used, since conductors take no part in its heat solve.
-- `Medium2D.volumetric_equivalent` now returns `Medium` for constant-conductivity components, reducing time-stepping cost for lumped resistors, parallel RC networks and conductive 2D sheets without unnecessary pole-residue terms.
-- With the accelerated charge solver, `HeatChargeSimulation` now warns when two `SemiconductorMedium` media that may meet have the same `N_c`, `N_v`, `E_g` and `electron_affinity` but a different `delta_E_g`, a difference that acts as a voltage source where they meet.
-- Baseband source times now derive their characteristic frequency and `frequency_range()` from their fastest 10%-to-90% transition, so automatic grids without a `wavelength` resolve the transitions and mode sources solve at that frequency; the new optional `freq0` sets the frequency explicitly and is needed for steeply angled plane waves.
-- Sped up `PolySlab.inside` for polygon slabs with a slanted sidewall (`sidewall_angle != 0`).
-- Avoided loading web dependencies when importing `tidy3d.plugins.dispersion`.
+- Remote adjoint runs now reject surface-sample sets exceeding 5 GB before upload, identifying the largest structures and settings that can reduce the size.
+- EME basis conversion now rejects backward-only bases for forward-mode results; local EME requires forward mode data and rejects non-diagonal fully anisotropic cells, which should be solved on the server.
+- Verbose cloud execution now reports remote simulation-cache hits and their zero cost.
+- Reduced adjoint setup time, downloads and peak memory for shape and custom-medium gradients, while honoring the configured gradient precision.
+- Custom geometry-gradient callbacks now derive sampling scales from the simulation and adjoint frequencies; accessing geometry sampling scales from a medium-only `custom_vjp` raises `AdjointError`.
+- Surface recombination now applies only on semiconductor faces, enforces the appropriate interface model and handles contact intersections consistently; incompatible placements are rejected or reported before solving.
+- Charge-contact validation now checks required material properties, compatible drives and supported placements before submission; contacts on insulators require the accelerated solver and semiconductor electron affinities.
+- Charge contacts on the same metal now form one terminal even across multiple boundary entries, while distinct metals remain separate; conflicting drives on one metal are rejected.
+- Flux and field-projection monitors now require `colocate=True`; choose the integration scheme with `use_colocated_integration`.
+- Internal absorbers placed against a domain boundary are rejected; move them inward or use a domain boundary condition, and use the absorber geometry to position multi-mode absorption.
+- On the accelerated charge solver, Selberherr/PQ impact ionization uses the conduction-band-edge gradient, eliminating spurious equilibrium generation and improving low-current and bipolar-sweep consistency.
+- Adjoint simulations now warn when their fields stop before reaching the forward simulation’s shutoff threshold, which can bias gradients.
+- Reduced compressed result-file sizes for simulations with large monitor arrays.
+- `tidy3d mcp` now uses the independently released `tidy3d-mcp` runtime while preserving the integrated command.
+- `ChargeToleranceSpec.cfl_min` now defaults to `1`, and charge setup warns when `rel_tol` is looser than `1e-10`.
+- Cloud runs now accept any positive integer vGPU allocation supported by the license, with unsupported requests rejected before submission.
+- Improved geometry queries, structure plotting, simulation setup and mesh generation for large or repeated geometries.
+- Equivalent semiconductor band parameters now identify a same-material junction despite different metadata or equivalent density-of-states representations, allowing surface recombination without artificial thermionic emission.
+- Self-heating charge analyses no longer require a `TemperatureMonitor`, and warn when heat-removing boundary conditions or semiconductor heat properties are missing.
+- Non-isothermal charge simulations now reject solids without charge properties before upload; use `ChargeInsulatorMedium(permittivity=...)` for insulating solids, including the background.
+- Charge setup now reports ignored heat settings, incompatible electron/hole mobility models, duplicate recombination models and configurations whose contact entries form only one terminal before submission.
+- EME FlexCredit, runtime, memory and storage estimates now include anisotropic backward modes and all required self/cross-overlap calculations, so estimates for existing jobs may increase.
+- Two-dimensional heat/charge simulations now reject symmetry along their zero-size axis.
+- Multifrequency diffraction objectives can share adjoint simulations when their in-plane wavevectors match.
+- Reduced time-stepping costs for constant-conductivity 2D sheets and lumped RC elements.
+- Charge setup now warns when matching semiconductor band parameters use inconsistent band-gap narrowing across an interface, which can introduce an artificial voltage offset.
+- Baseband sources now derive their characteristic frequency from their fastest transition so automatic grids resolve the signal; set `freq0` explicitly when needed, including steeply angled plane waves.
+- Reduced import time for the dispersion plugin.
+- Explicit `None` is now rejected for `FieldProjector.origin`, `DispersionFitter.k_data` and `RectangularDielectric.box_medium`, `clad_thickness`, `box_thickness` or `side_margin`; omit these arguments to use their defaults.
+- `EMEModeSpec.increasing_mode_tolerance` now defaults to `inf`, retaining slightly growing or gain-medium modes; unsafe growth is reported, and saved simulations keep their stored tolerance.
+- Charge-sweep cost estimates now include convergence substeps, retries and all iterative-solver work, which can increase reported estimates and charges.
+- Voltage sources now reject empty or nonfinite voltage arrays before submission.
+- An empty small-signal `at_voltages` selection now warns and behaves as `None`.
+- Accelerated charge runs now enforce memory-based limits after meshing; an oversized direct small-signal factorization returns DC results with `ac_analysis_skipped=True`, while other oversized solves report an actionable error.
+- `Geometry.from_gds` now warns and skips individually invalid extruded polygons while importing valid ones; an entirely invalid layer or invalid polygon hole still raises an error.
+- Reduced mode-solver setup time for automatic precision and tensorial material classification, particularly in EME.
+- `TriangleMesh` shape gradients now require a closed, outward-oriented volume mesh.
+- Surface monitors now reject an empty `fields` selection before simulation.
+- Semiconductor simulations with electrical boundary conditions now require an explicit charge `analysis_spec`.
+- Charge simulations now reject unsupported Cartesian temperature recording and Cartesian potential recording in 2D or bias sweeps before upload; use unstructured recording and convert the results when needed.
+- `config.adjoint.default_wavelength_fraction` controls standard shape-gradient sampling instead of `monitor_interval_poly`/`monitor_interval_custom`, which still control volumetric derivative recording; remote gradients now honor this setting and `minimum_spacing_fraction`.
+- Masetti mobility validation now checks the high-doping limit and relevant temperatures, and warns when nonpositive mobility is clamped to zero.
+- Metal-gradient setup now warns about geometries or nearby media that can reduce accuracy and rejects allocations exceeding the configured fraction of available memory.
+- Improved selective/lazy result loading from large files using monitor names, with clear errors for missing requested results.
 
 ### Fixed
 
-- Fixed EME mode matching, backward propagation and port-mode normalization for non-diagonal `FullyAnisotropicMedium` and anisotropic bends with `bend_medium_frame="global"`, keeping lossy port modes consistent with the S-matrix basis.
-- Fixed overestimated gradients with respect to uniform medium parameters for structures crossing a periodic or Bloch boundary.
-- On the accelerated charge solver, a doping box that ends on a contact or on a boundary of a semiconductor now dopes the nodes on that boundary, which rounding of the box bounds could leave undoped and turn an ohmic contact into a barrier.
-- Fixed the electric field and current density of 2D charge simulations with `use_accelerated_solver=True` in the xz or yz plane, which dropped their z component.
-- `HeatChargeSimulation` accepts a swept or SSAC-driven metal named by several `boundary_spec` entries with the same source on the accelerated charge solver.
-- Corrected the sign of `DeviceCharacteristics.steady_dc_electron_capacitance` to match `SteadyCapacitanceData.electron_capacitance`, making both electron and hole capacitances positive in reverse bias.
-- `Scene.plot_eps` and `Scene.eps_bounds` now plot static permittivity for charge-only `MultiPhysicsMedium`.
-- Corrected complex-output gradients in the PyTorch wrapper.
-- Fixed conversions between lossless `CustomMedium` and `CustomPoleResidue` models when conductivity is absent.
-- Included custom-pulse delays in automatic simulation run times.
-- Fixed `EMECoefficientMonitor` `n_complex` and `flux` data being stored under the wrong mode index in cells that drop an invalid mode, which also made `EMECoefficientDataset.normalized_copy` scale `A` and `B` by another mode's flux.
-- Fixed the frequency scaling of gradients with respect to the imaginary part of a `CustomMedium.eps_dataset` for objectives at several frequencies.
-- In a 2D charge simulation on the accelerated charge solver, doping boxes and `CustomDoping` or `DistributedGeneration` data that are finite along the out-of-plane axis are now taken at the simulation plane instead of losing a mesh-dependent part of the doping or generation.
-- Fixed `DeviceCharacteristics` to report whole-device results for charge simulations with `symmetry` and `use_accelerated_solver=True`.
-- Corrected the docs of `ChargeToleranceSpec.rel_tol`, the 2D `steady_dc_resistance_voltage` depth conversion and the `HurkxDirectBandToBandTunneling` example.
-- Charge simulations now reject before upload Cartesian `TemperatureMonitor` recording and Cartesian `SteadyPotentialMonitor` recording in 2D or bias sweeps, preventing failed solves and incorrect recorded fields.
-- `plot_structures_eps` with `scale="symlog"` and automatic limits no longer raises when the minimum permittivity is negative.
-- Fixed autograd filters to preserve complex convolution results and constant-padding Gaussian-filter gradients, and to handle one-pixel conic filters and per-axis kernel sizes on inputs with singleton dimensions.
-- Preserved `allow_gain` when converting between diagonal and fully anisotropic media.
-- Avoided numerical cancellation when computing Gaussian pulse widths for narrow frequency ranges.
-- An `InsulatingBC` that covers a contact face no longer replaces the contact, whatever the order of `boundary_spec`, unless its placement names the contact's metal.
-- Fixed the `SteadyCapacitanceData` documentation to describe the central difference the capacitance uses.
-- Fixed conductivity-axis resolution in fully anisotropic media with repeated principal permittivities.
-- Fixed resonance analysis accepting mismatched sampling intervals by comparing time steps with a relative tolerance.
-- A contact placed with `StructureStructureInterface` on one of several structures of one semiconductor medium no longer splits that medium at the faces between those structures, which with impact ionization could stop a sweep from converging.
-- Preserved pixel positions and gradients in ramp projections.
-- Fixed plotting of fully anisotropic media with principal permittivities or passive conductivities accepted within numerical tolerance.
-- Fixed the potential reference on the accelerated charge solver to follow `VoltageBC`: the background semiconductor's electron affinity, otherwise that of the lowest-priority semiconductor structure.
-- Preserved supplied medium settings in `Lorentz.from_nk` when the extinction coefficient is zero.
-- The `GaussianDoping` documentation now gives the concentration at box edges and corners, and in a box thinner than twice `width` the plotted doping and the legacy charge solver now use the same profile as the accelerated charge solver.
-- Preserved coordinates of singleton charge samples while accepting unlabeled singleton arrays in custom charge perturbations.
-- Fixed `BacktrackingSafeUpdate` recovery for parameter arrays with different memory layouts.
-- Fixed `IndexPerturbation.from_perturbation_delta_model` to evaluate delta values at the model reference frequency.
-- Corrected the complex phase shown in perturbation plots.
-- Preserved negative real permittivity in `DispersionFitter.from_complex_permittivity` when the imaginary part is omitted.
-- Fixed optical permittivity queries, local mode solves and conductor-priority handling for `MultiPhysicsMedium` by using its optical component.
-- `MultiPhysicsMedium` optical queries now report a missing `optical` field, and wrapping `Medium2D` is rejected at validation.
-- Fixed zero `PolySlab.slab_bounds` gradients in two-dimensional simulations when the slice coordinate cannot be represented exactly in single precision.
-- Fixed crashes in `PolySlab` geometry queries and plotting when its fields are traced by autograd; side-plane and tilted-plane intersections of a traced `PolySlab` now raise a clear error instead.
-- Corrected temporal normalization of adjoint gradients for beam and custom field/current source parameters, including source bandwidth and forward normalization settings.
-- Fixed `MasettiMobility` validation to check the high-doping asymptote at 300 K and the heat-boundary temperatures when the lattice temperature is solved for or not prescribed, instead of skipping the check.
-- Fixed adjoint gradients for `PolySlab.slab_bounds` and axial `Cylinder.center`/`length` with a nonzero `sidewall_angle`.
-- Fixed loading results without a solver log.
-- Fixed `Simulation.to_gdstk`, `to_gds` and `to_gds_file` exports of structures extending infinitely across the export plane, including custom media, by clipping them to simulation bounds.
-- Non-isothermal charge simulations now reject solids without a charge medium before upload; use `ChargeInsulatorMedium(permittivity=...)` for insulating solids, including the background, while isothermal charge simulations are unaffected.
-- Fixed simulation PML warnings so each structure bound is checked against the boundary condition and PML thickness for its own axis and side.
-- `HeatChargeSimulation` now logs each `linear_solver='direct'` warning once, instead of on every validation, so parameter sweeps and `Batch` runs no longer repeat it for every simulation.
-- Fixed spurious growing modes in lossless mode solves, including magnetic-wall symmetry, and corrected normalization and orthogonalization weights at boundary cells and single-cell invariant axes.
-- Fixed incorrect autograd gradients for `FieldMonitor` objectives in simulations with `symmetry`, including point monitors when `config.adjoint.parallel_run` is enabled.
-- Fixed import-order-dependent failures with model subclasses, including inverse-design metrics.
-- Fixed single-bias charge field monitors to use the same `voltage` coordinate as `device_characteristics`, including when a grounded contact is listed first.
-- Fixed `HeatChargeSimulation.plot` and `plot_boundaries` boundary-condition plots for overlapping structures, multipart regions and holes; simulation results are unaffected.
-- The Schottky barrier check on a `VarshniEnergyBandGap` semiconductor now uses the contact's lattice temperature, or the coldest heat-sink temperature in a self-heating run, instead of twice the simulation temperature.
-- Fixed ohmic and Schottky contact voltage offsets with band-gap narrowing in accelerated charge simulations, shifting potential and energy-band outputs by up to half the local narrowing and potentially changing flat-band and breakdown voltages.
-- Charge simulations combining `SlotboomBandGapNarrowing` with `fermi_dirac=True` no longer count carrier degeneracy twice, which changes results in regions doped above about 1e19 cm^-3.
-- Broadband `PlaneWave` sources with a fixed in-plane wave vector (`FixedInPlaneKSpec`) in a dispersive background medium now inject the same in-plane wave vector at every frequency, the one their Bloch boundaries are set from.
-- Corrected `PolySlab` vertex gradients in two-dimensional simulations and for nonzero `dilation` or `sidewall_angle`, including PEC cross-sections.
-- Optical homogeneity checks for sources, monitors, field projection, and automatic absorbing boundaries ignore medium names and user attributes when the optical models match.
-- Fixed local subpixel mode simulation results to use public Tidy3D data classes, allowing current and voltage integrals to accept the returned modes.
-- Fixed `FieldProjector.from_near_field_data` projections from monitors extending into PML, including infinite monitors and windowed projections with `use_colocated_integration=False`.
-- Fixed the accelerated charge solver giving the wrong current where two `SemiconductorMedium` media with the same band parameters and `delta_E_g` but different doping meet, such as separate n- and p-doped silicon media with `SlotboomBandGapNarrowing`.
-- Fixed adjoint shape gradients next to acute or curved geometry edges, where the inside or outside permittivity was sampled on the wrong side of the adjacent face.
-- `DiffractionData.amps` and `DiffractionData.power` now report zero for a diffraction order at frequencies where it is evanescent, and new runs also store zero diffraction fields there.
-- Corrected shape gradients for PEC, PEC2D and surface-impedance lossy metals, including cutouts, dielectric contacts, uniform reciprocal anisotropic surroundings and two-dimensional simulations.
-- Adjoint setup now warns when nearby metal, strongly curved surfaces, sources, monitors or unsupported surrounding media can reduce metal shape-gradient accuracy.
-- Metal shape-gradient calculations now raise `AdjointError` before allocating data beyond `config.adjoint.memory_allotment_fraction` of available memory.
-- Fixed `SelberherrImpactIonization` keeping the accelerated charge solver from converging at biases where the device current is negligible, such as a diode near 0 V or at low reverse bias, most often with the default `formulation="PQ"`; the generation-recombination monitor reports zero impact-ionization generation where both carrier currents are below numerical resolution.
-- `DiffractionMonitor` amplitudes of nonzero orders no longer carry a grid-dependent phase error (about `pi * m / N` for order `m` with `N` cells per period).
-- Fixed accelerated charge DC sweeps into strong inversion stopping short of thermal equilibrium, including MOS capacitors with no minority-carrier contact.
-- Isothermal equilibrium sweeps without generation, tunneling or impact ionization now converge more quickly when contacts on connected semiconductor structures share one voltage, including on fine interface meshes.
-- Fixed `EMESimulation` raising a generic `size` error instead of the `port_offsets` error when the two `port_offsets` add up to more than `size` along `axis`; the error now reports the offsets, their sum, and the size.
-- Fixed `AutoGrid` failing with "AutoGrid coordinates ... do not match the simulation domain" when a snapping point lies on or within `dl_min` of a simulation edge, a structure extends past that edge, and unshadowed mesh overrides are present, as with `LayerRefinementSpec` corner refinement.
-- Logging from several threads at once, as `Batch` uploads do, no longer fails intermittently inside the logger or mixes warning consolidation, capture or output suppression between threads.
-- Corrected `cSi` material-library variant `Si_MultiPhysics` electron mobility from 1471 to 1417 cm²/V/s, reducing lightly doped values by up to 3.7%; set `mobility_n.mu=1471.0` to reproduce previous results.
-- Fixed `PerturbationMedium.perturbed_copy` dropping the base `conductivity` of a lossy medium when its heat or charge perturbation changes only the permittivity, which made the perturbed medium lossless.
-- Fixed `ComplexPolySlab.inside` misclassifying points at heights where the offset polygon self-intersects.
-- Status checks, cost estimation, and monitoring of a blocked RF component modeler task now raise a `WebError` containing the server's block message.
-
-### Breaking Changes
-
-- `CurrentBC` is no longer accepted in conduction simulations, on the non-accelerated charge solver, or on contacts touching only insulators.
-- Constructing `BroadbandPulse` now requires the `tidy3d-extras` package, including when the pulse is not yet attached to a source.
-- `ChargeInsulatorMedium`, `ChargeConductorMedium` and `SemiconductorMedium` no longer provide optical methods such as `eps_model`; read static `permittivity` instead and use `MultiPhysicsMedium(optical=..., charge=...)` for optical simulations.
-- Charge media no longer accept `heat_spec` or optical settings (`frequency_range`, `allow_gain`, `nonlinear_spec`, `modulation_spec`); use `MultiPhysicsMedium(heat=..., charge=...)` for thermal coupling, while loaded legacy optical settings warn and are ignored.
-- A `TriangleMesh` with near-zero-area triangles now fails validation instead of having those triangles removed automatically; pass `remove_degenerate_faces=True` to the constructor that builds it, such as `TriangleMesh.from_stl` or `TriangleMesh.from_triangles`, to remove them.
-- `NumericalStructureConfig.compute_derivatives` no longer receives `derivative_helper`; the derivatives it needs are now declared as `NumericalDerivativeQuery` entries in `derivative_queries` and passed to it as `query_results`.
-- `PointCloudFieldMonitor`, `PointCloudPermittivityMonitor` and `DipoleEmissionMonitor` are no longer `Box` subclasses; `center`, `size` and `bounds` are read-only and come from the bounding box of `points`.
-
-## [2.13.0.dev0] - 2026-09-30
-
-### Added
-
-- Added `tidy3d.plugins.autograd.SafeUpdate` and `tidy3d.plugins.autograd.BacktrackingSafeUpdate`, integrated through `tidy3d.plugins.autograd.optimize(..., safe_update=...)`. The latter checks global backtracking candidates first, then optionally recovers the remaining update one parameter at a time. `bounds` and `safe_update` apply to the initial parameters before optimizer initialization and the first objective evaluation.
-- `downsample` on `SpatialDataArray`, `TriangularGridDataset` and `TetrahedralGridDataset`, resampling a field onto a coarser uniform Cartesian grid.
-- Added `tidy3d.plugins.klayout.BatchedDRCChecker` for hierarchical batched KLayout DRC and `max_results_per_cell` support in `tidy3d.plugins.klayout.DRCRunner.run()`, `tidy3d.plugins.klayout.run_drc_on_gds()`, and `tidy3d.plugins.klayout.DRCResults.load()`.
-- Optional `downsample_dl` argument to `Scene.perturbed_mediums_copy` and `Simulation.perturbed_mediums_copy`, to help reduce custom medium size in large perturbed simulations.
-- Added `AutoUnstructuredGrid` for TCAD meshing, including ratio-based baseline and targeted interface refinement, reference-relative manual region and line refinements, and helpers for mapping `DistanceUnstructuredGrid` sizing controls. The mapping preserves sizing parameters, but `AutoUnstructuredGrid` may refine explicit interface-boundary-condition surfaces that legacy `DistanceUnstructuredGrid` skipped.
-- Field projection monitors, including `DirectivityMonitor`, accept `use_colocated_integration=False` to compute the far-field surface currents from fields at their native in-plane Yee-grid positions, including with `interval_space` spatial downsampling.
-- Multi-mode `ModeABCBoundary`: pass a tuple of mode indices to `mode_index` to absorb several waveguide modes simultaneously at an `InternalAbsorber`. `primary_mode_index` selects the expected dominant mode and `tolerance` groups modes whose effective index is near-equal to the primary mode's at the central absorption frequency. The multi-mode form is only valid as `InternalAbsorber.boundary_spec`; the single-integer form is unchanged and remains valid as a domain boundary. A multi-mode absorber must also keep at least two grid cells between itself and the domain boundary it samples: below itself when absorbing in `+`, above when absorbing in `-`.
-- `FieldTimeMonitor` and `FluxTimeMonitor` can now specify their temporal recording cadence by physical time (`sampling_dt`, seconds) or by a fixed number of uniformly spaced samples (`num_samples`), as alternatives to the integer-step `interval`. The three fields are mutually exclusive; an unset cadence still defaults to `interval=1`, so switching an existing monitor to a physical cadence requires clearing the interval in the same update, e.g. `monitor.updated_copy(interval=None, sampling_dt=...)`. Cadences finer than the simulation time step are clamped to one sample per step, and the field-decay shutoff can end the recording before the requested schedule completes.
-- A `FieldStructureMonitor` and its `FieldStructureData` record matched electric field, diagonal complex permittivity, and per-Yee-component structure-ownership maps on their native Yee grids, exposing the derived displacement field `Dx`/`Dy`/`Dz` (in E-field units, with `colocate_displacement`) and `absorbed_power_density`. `SimulationData.plot_field(...)` also accepts these displacement components and `'D'` (their vector magnitude). `SimulationData.optical_generation(...)` turns that data into an `OpticalGenerationData` with absorbed power, band-gap-gated `generation_rate`, and `thermalization_heat_rate`, ready to feed the Heat/Charge solvers via `DistributedGeneration`/`HeatSource` for coupled optical→charge/heat workflows. `SimulationData.per_component_optical_generation(...)` returns the same quantities per electric-field component on each native Yee grid (no colocation), each tagged with its `component`, for interface-accurate per-component downstream use.
-- Added experimental, opt-in PCA compression for compatible point, line, and planar
-  ``FieldData``-derived adjoint current sources with exact matching frequency and component sets.
-  Enable it with ``config.adjoint.field_source_reduction_mode = "pca"``; the default ``0.999``
-  energy coverage permits approximate compression, while ``1.0`` retains the full numerical rank.
-- Added the material-local quasi-Fermi-gradient formulation to the Selberherr impact-ionization model for accelerated isothermal charge simulations in two and three dimensions.
-- `SelfHeatingMonitor` and `SelfHeatingData` record the volumetric heat a `Conduction` or isothermal `Charge` simulation generates. `to_spatial_data_array(...)`, available on any heat-charge monitor data, converts a recorded field into a `HeatSource` rate for a separate `Heat` simulation, and `SelfHeatingData.total_power()` integrates the heat rate so the cost of that resampling can be checked. `HeatFromElectricSource` is no longer accepted in an isothermal charge simulation, which solves at several bias points; use the monitor instead. On a non-isothermal charge simulation it is ignored with a warning, since that already couples heat self-consistently.
-- `SteadyChargeDCAnalysis.temperature` accepts a `SpatialDataArray`, so a `Charge` simulation can run on a prescribed, spatially varying lattice temperature: the temperature-dependent physics is evaluated on the supplied field, with no thermal solve and no feedback from the device. Leaving it `None` keeps the existing self-consistent coupling. Together with `SelfHeatingMonitor` this enables a manual charge → heat → charge iteration. Requires the accelerated charge solver, and warns if the field does not cover the semiconductor region.
-- Added `SteadyGenerationRecombinationMonitor`, reporting the per-node net generation-recombination rate `U = R - G` entering the carrier continuity equations (recombination positive, generation negative), including every active mechanism, together with a per-mechanism breakdown, of which only impact-ionization generation is currently reported. Available only on the accelerated charge solver.
-- Added ``"temporal"`` and ``"auto"`` field-source adjoint reduction modes to ``config.adjoint.field_source_reduction_mode``: ``"temporal"`` combines the retained spatial modes into one adjoint simulation using synthesized multi-tone source waveforms, and ``"auto"`` picks between that and the separate per-mode simulations.
-- Added the `TIDY3D_EXECUTION_FLEXCREDIT_LIMIT` environment variable for setting a process-wide cumulative maximum FlexCredit estimate for Tidy3D cloud task execution. Blocked submissions raise `FlexCreditLimitExceededError` before any proposed task starts, and `web.execution_flexcredit_status()` reports the current maximum-cost reservations.
-- Added `CanaliFieldDependence`, an extended Canali high-field velocity-saturation model that can be attached to `ConstantMobilityModel`, `CaugheyThomasMobility`, and `MasettiMobility` through their new `field_dependence` parameter (accelerated charge solver only). Velocity saturation must be specified for both carriers of a medium or for neither. Every mobility model now serializes `field_dependence`.
-- Added structural preprocessing cache reuse for compatible ordinary FDTD simulations. Set
-  `store_preprocess_cache=True` on a producer job, then pass its task ID through `parent_tasks` to
-  compatible child runs. See [How do I reuse structural preprocessing in a source
-  sweep?](https://docs.flexcompute.com/projects/tidy3d/en/latest/faq/docs/faq/how-do-i-reuse-structural-preprocessing-in-a-source-sweep.html).
-- Added `MethodZip` for deterministic paired parameter sweeps, pairing values by index across named parameters and producing N cases from N values per parameter; unequal lengths are rejected.
-- Added `HurkxTrapAssistedTunneling`, a field enhancement of Shockley-Read-Hall recombination by elastic band-to-trap tunneling, set through the new `field_enhancement` parameter of `ShockleyReedHallRecombination` and `SurfaceShockleyReedHallRecombination`: it shortens the bulk carrier lifetimes and raises the surface recombination velocities according to the local electric field and the tunneling effective masses `m_t_n`, `m_t_p`. Available only on the accelerated charge solver.
-- 1D (line) and point monitors now work in `Charge` simulations. Such a monitor has no unstructured representation, so its recorded field comes back as a bias-resolved Cartesian `SpatialVoltageDataArray`; select a bias with `to_spatial_data_array(voltage=...)`. A line monitor's field can be plotted with `plot_field(...)` or `SteadyEnergyBandData.plot(...)`; a point monitor holds one value per bias, which is read from the data array directly.
-- `UnsteadyHeatAnalysis.initial_temperature` accepts a spatially varying `SpatialDataArray` in addition to a scalar, e.g. the temperature profile of a previous heat simulation, for cooling or heater shut-off analyses. Mesh nodes outside the field's bounding box start at the new `background_temperature` (default 300 K).
-- Added `HeatChargeSimulation.linear_solver`, selecting between the default iterative linear solver and a sparse direct one that is more robust where the iterative solver stalls. On large meshes the direct solver's larger memory requirement can increase queue time, and its runtime can be longer or shorter than the iterative solver's depending on the case. It applies to charge, heat and conduction simulations alike.
-- `SteadyConvergenceData.cfl_history` (new `CFLHistoryDataArray`) records the CFL number the charge solver held at each Newton iteration of every sweep bias, dimensioned `(v, pseudo_step)` to share the `pseudo_step` axis with `residual_history`. Reading the two together shows, for a bias that did not converge, whether the CFL had reached its `cfl_min` bound, its `cfl_number` bound, or was still adapting between them. When the trace for a non-converged bias conclusively ends on one bound, the non-convergence warning issued when the simulation finishes now names it.
-- Added the `Pc` low-doping cutoff and `mu_min2` transition-term floor to `MasettiMobility`, completing the Masetti model for boron-doped silicon; the defaults (`Pc=0`, `mu_min2` equal to `mu_0`) keep existing results unchanged.
-- Added direct autograd support for the parameters of uniform `Lorentz`, `Drude`, `Debye`, and `Sellmeier` media (`eps_inf` and `coeffs`); gradients for those media and for the poles and residues of `PoleResidue` and `CustomPoleResidue` now agree with finite differences.
-- Remote adjoint gradients now reject surface sample sets larger than 5 GB before upload, with an error that names the largest structures and the settings to change to reduce the size.
-- Added optional structural preprocessing-cache reuse to dipole emission studies.
-
-### Changed
-
-- `config.adjoint.monitor_interval_poly` and `config.adjoint.monitor_interval_custom` no longer affect standard shape (geometry) gradients, whose surface point-cloud sampling density is controlled by `config.adjoint.default_wavelength_fraction`; the interval settings still apply to the volumetric adjoint monitors used for medium, numerical-structure, and custom-vjp derivative paths.
-- `SurfaceRecombinationBC` is now rejected at setup time when its placement names both sides of an interface that has no semiconductor side, or that is a heterojunction.
-- A `VoltageBC` with `model="ohmic"` is now rejected at setup time when its placement names both sides of an interface with an insulator side and no semiconductor side, unless the other side is a `ChargeConductorMedium` carrying `work_function`.
-- Shape gradients at boundary points with PEC on both sides are now exactly zero (previously a half-weighted PEC/dielectric blend), so gradients of overlapping PEC structures may change.
-- `SurfaceRecombinationBC` no longer adds recombination where its surface meets an ohmic contact, which already fixes the carrier concentrations there, so results shift slightly for setups with that arrangement.
-- `electron_affinity` is required on every `SemiconductorMedium`, including the background `medium`, when a charge simulation includes an insulator-only gate terminal. Different semiconductor electron affinities establish heterojunction band offsets and can change results.
-- Charge terminals are now identified by the `ChargeConductorMedium` structure a contact is made on. One metal declared through several `boundary_spec` entries, or spanning several material zones, is swept, driven and current-summed as a single electrode; two different metals no longer merge into one contact even when they share a bias. A metal named by two `VoltageBC` entries whose sources prescribe different drives is rejected at validation time, so a saved simulation with such a setup no longer loads: a metal is equipotential. Sources are compared by what they prescribe, so a different `name` or `attrs` is not a disagreement and `GroundVoltage()` counts as `DCVoltageSource(voltage=0)`.
-- A `VoltageBC` whose placement puts a contact face on an insulator requires the accelerated charge solver; `use_accelerated_solver=False` is now rejected for such a simulation. This covers both a gate over an oxide and an ohmic or Schottky contact whose metal is clad by an insulator, because only the accelerated solver references such a face to the metal work function.
-- A charge `VoltageBC` that matches no meshed face is now reported even when another `VoltageBC` with identical settings does match, and two `VoltageBC` entries with different contact models that resolve to the same face are rejected.
-- The accelerated charge solver rejects an insulator contact face whose terminal reaches the semiconductor but shares no mesh node with it, since such a face cannot take its potential reference from the semiconductor. It also rejects touching contacts of different terminals that prescribe incompatible potentials or small-signal drives at a shared point, and warns once when the built-in potential along a contact tied to an insulator face varies by more than kT/q.
-- Reduced peak memory when computing `TriangleMesh` geometry gradients by chunking surface-gradient interpolation and accumulation.
-- `colocate` is locked to `True` for flux and field-projection monitors; the surface-integration scheme is controlled solely by `use_colocated_integration`.
-- An `InternalAbsorber` placed against a domain boundary is now rejected: its PEC backing plate sits on the absorber's non-absorbing side and would fall outside the simulation. Move the absorber one cell further in, or absorb at the edge with a domain boundary condition.
-
-  When a `ModeABCBoundary` absorbs more than one mode as `InternalAbsorber.boundary_spec`, its `plane` no longer has any effect: the absorber's own box and position determine where the modes are solved.
-- Changed adaptive shape-gradient sampling to resolve per structure from the simulation definition
-  and all adjoint frequencies; ``config.adjoint.minimum_spacing_fraction`` remains the active lower
-  bound as a fraction of the shortest free-space adjoint wavelength.
-
-  Geometry sampling metadata on ``DerivativeInfo`` (``adaptive_vjp_spacing()``,
-  ``discretization_wavelength()``, and the clip-context material length scale) is now resolved per
-  structure from the simulation definition rather than from chunked permittivity data, and only for
-  structures with a traced geometry path. A ``custom_vjp`` callback on a structure whose traced fields
-  are all under ``medium`` now raises ``AdjointError`` from those accessors instead of returning a
-  value derived from the adjoint monitor data; all other derivative inputs are unchanged.
-- Changed cylinder geometry adjoint calculations to use symmetric angular sampling of the cylinder surface.
-- The ``"Selberherr"`` and ``"PQ"`` impact-ionization formulations now take their driving force from the conduction-band-edge gradient rather than the electric field, and their generation rate vanishes at zero bias. Ionization is unchanged in a uniform material under bias; a band offset across a heterojunction no longer acts as a driving force.
-- `TriangleMesh.inside()` now warns once when it uses `trimesh`'s slower pure-Python `ray_triangle` backend instead of Embree.
-- Adjoint simulations now warn when they end before their fields decay below the shutoff threshold that the forward simulation reached, since gradients from a truncated adjoint are biased without any visible failure.
-- Charge simulations with a non-uniform lattice temperature (self-heating or a prescribed temperature field) now evaluate carrier flux, terminal currents and small-signal response with one temperature per mesh edge, so terminal currents balance under a temperature gradient. With Fermi-Dirac statistics the degeneracy-factor terms of the Jacobian and small-signal response use that same edge temperature, and the self-heating source is assembled with that edge temperature and with the carrier mobility the transport uses, so its power balance closes under a temperature gradient and with velocity saturation. Results for such simulations may shift slightly; isothermal simulations are unaffected.
-- EME now reports setup errors earlier for unsupported mode-solver settings, including group-index calculation and non-increasing custom interpolation frequencies. If an older EME data file reports inconsistent mode frequencies during extraction or basis conversion, re-run the simulation to regenerate it.
-- Reduced the size of gzip-packaged SimulationData results containing large monitor arrays.
-- Changed `tidy3d mcp` to delegate to the independently released `tidy3d-mcp` runtime while preserving the integrated Tidy3D command.
-- Documented the Tidy3D units of `SolidMedium.capacity` and `FluidMedium.specific_heat`, and recommend their `from_si_units()` constructors as the entry point.
-- Shape (geometry) gradients in `autograd` are now substantially cheaper to compute — adjoint fields are recorded only at structure surfaces (pre-sampled point clouds) instead of over entire structure volumes, which shrinks recorded monitor data, downloads, and gradient postprocessing time and memory.
-- The default `ChargeToleranceSpec.cfl_min` is now `1`. Charge simulations that do not set `cfl_min` may behave slightly differently.
-- Users can now request any positive whole-number vGPU allocation supported by their license instead of being limited to 1, 2, 4, or 8. Requests above the license limit are rejected with a clear message before submission.
-- Improved `PolySlab` arc-discretization performance without changing the generated coordinates.
-- `TriangleMesh` shape gradients use fewer surface sample points on long, thin triangles.
-- Adjoint shape-gradient surface-sampling spacing is now bounded below by the smallest grid step near each traced structure as well as by `config.adjoint.minimum_spacing_fraction` of the shortest adjoint wavelength, whichever is larger, so surfaces are no longer sampled more finely than the simulation grid; this reduces the number of sample points and memory for PEC and metal structures.
-
-### Fixed
-
-- Fixed mode solver material classification to inspect the optical component of a `MultiPhysicsMedium`, so a wrapped `FullyAnisotropicMedium` selects the tensorial solver and a wrapped `LossyMetalMedium` is seen by the surface-impedance conductor check behind `precision="auto"`.
-- Fixed PEC shape gradients so ordinary surface samples are no longer handled as one-dimensional
-  edges.
-- NumPy arrays and other array-likes now work as selectors along non-spatial dimensions of unstructured datasets, in `sel()`, `isel()`, and `interp()`.
-- Fixed `SurfaceRecombinationBC` being rejected on an interface between two materials that both take part in the charge simulation, such as a semiconductor/insulator interface or a junction between two differently doped regions of the same material.
-- Fixed longitudinal mode-field grid corrections and near-zero clipping at simulation boundaries.
-- Fixed `VoltageBC` contacts placed on an insulator (a gate over an oxide) in charge simulations: the gate potential is now referenced to the metal's `work_function`, giving the correct flat-band voltage instead of one shifted by the work function minus the semiconductor electron affinity. Two existing setups shift with it: a gate whose metal already carried a `work_function` for an unrelated Schottky contact, and the oxide-clad face of a Schottky contact that reaches no semiconductor node of its own.
-- `AutoGrid` no longer over-refines the regions on either side of a narrow feature when the maximum step size in effect there is much coarser than the spacing between nearby structure boundaries. Steps now coarsen away from the feature by up to the `max_scale` ratio instead of one side being tiled uniformly at the feature's own step size, which also made two regions equally distant from the feature grid differently. `QuasiUniformGrid` is affected in the same way: when an interval between structure boundaries or snapping points is shorter than the requested `dl`, the rest of the axis is no longer refined below `dl` on account of it, and the cells stay within `dl` and the `max_scale` ratio while generally being fewer and coarser.
-- Reduced mode-solver setup time when `precision="auto"` or a tensorial solver has to be selected, with classification results unchanged. Most noticeable for EME, where every cell plane paid this cost.
-- TriangleMesh shape gradients now require a closed, outward-oriented volume mesh.
-- `perturbed_mediums_copy()` accepts a plain spatial `xarray.DataArray` on every path, and rejects one still carrying a non-spatial coordinate with a message naming the field and how to drop it.
-- Fixed fully anisotropic mode operators for magnetic coupling, invariant dimensions, PML, and backward propagation.
-- On a periodic axis whose neighbouring regions have different step sizes, `AutoGrid` now sizes the cells near the boundary from the region actually adjacent across it; they could previously come out coarser or finer than intended, while still respecting the local maximum step size and the `max_scale` ratio.
-- The error from `Job.task_id` on a multi-step job, which every `HeatSimulation` and `HeatChargeSimulation` job is, now names `job.estimate_cost()` and `job.real_cost()` alongside `job.task_ids`.
-- Fixed mode-field rotation across the angular branch cut and bend preprocessing of off-plane media.
-- Fixed subpixel continuity for derived custom media whose parent is the first material entry.
-- Fixed slanted `PolySlab.inside()` and `Transformed.inside()` for same-shape coordinate inputs supplied as scalars, lists, or arrays, and fixed `Transformed.inside_meshgrid()` for transformed slanted `PolySlab` geometries with 1D coordinate vectors.
-- Fixed the local field projection (`FieldProjector`) handling of integration bounds, spatially downsampled near fields, and projection windowing, so that locally projected fields agree much more closely with server-side projections of the same near-field data.
-- Fixed slightly mistuned absorption in `ABCBoundary` and `ModeABCBoundary`: the propagation index, including an explicitly set `permittivity`, now accounts for the grid's numerical dispersion, which improves absorption most on coarse meshes.
-- Surface monitors now reject an empty `fields` tuple up front, rather than being accepted and then failing when their data is loaded.
-- Fixed inaccurate adjoint shape gradients for field-monitor objectives with staggered field samples near absorbing simulation boundaries.
-- Fixed a small permittivity error at dielectric-vacuum interfaces when `edge_singularity_correction` is enabled, which slightly shifted results for geometries such as metal traces on a substrate.
-- Fixed excess reflection from `InternalAbsorber` / `ModeABCBoundary` absorbers when a conductor passes through the absorber plane with `edge_singularity_correction` enabled.
-- Fixed the small-signal AC conductance of charge simulations with Fermi-Dirac statistics, which omitted the carrier-density dependence of the degeneracy factor and was overestimated at high doping.
-- A `HeatSource` with a spatially varying `rate` (a `SpatialDataArray`) is now applied instead of being silently ignored, so affected heat simulations no longer solve as if no heat were generated.
-- Fixed vacuum fallback when serialized `CustomMedium` data arrays are unavailable.
-- Fixed `CustomMedium` adjoint validation to reject gradients for inactive data representations.
-- `CustomAnisotropicMedium.is_spatially_uniform` now returns `True` only when all tensor components are spatially uniform, and `False` when any component varies in space.
-- A `TemperatureMonitor` in an isothermal `Charge` simulation now reports the uniform lattice temperature the run was solved at instead of 0 K.
-- Fixed instability of an `InternalAbsorber` whose plane crosses a conductor, which could make the simulation diverge while the equivalent `ModeABCBoundary` placed at a domain edge stayed stable.
-- A `MeshOverrideStructure` with `shadow=False` whose boundary falls very close to a grid snapping point now reuses that snapping point as its boundary, instead of adding a separate grid line beside it and refining the resulting sliver. Meshes in affected setups may have slightly fewer or shifted grid lines than before.
-- Fixed batches restored with `Batch.from_file()` failing to serialize again or load in a fresh Python process.
-- The ``fill_fraction_box`` metric now uses the tangential projection of the bounding box, so direct queries, filtering, and sorting ignore its position and extent along the mode-plane normal axis. Mode sources and monitors in ``Simulation``, user-supplied mode monitors and cell modes in ``EMESimulation``, ``ModeSimulation``, and ``ModeSolver`` now validate that the box intersects the effective mode-solving domain along both tangential axes before solving. Direct ``ModeSolverData.sort_modes()`` calls remain permissive: a tangentially disjoint box produces an all-zero metric.
-- Fixed `ModeSolver` accepting custom microwave impedance paths outside the mode plane.
-- Fixed `web.load_simulation()` and `web.download_json()` failing for mode solver and component modeler tasks, and `web.download_simulation()` failing for component modeler tasks (modeler batch ids remain unsupported by these functions).
-- Lossy conductive media are no longer treated as perfect conductors by the mode solver at low frequency.
-- Fixed validation so semiconductor simulations with electrical boundary conditions require an
-  explicit charge `analysis_spec`.
-- Fixed `ModeSimulation.reduced_simulation_copy` to preserve permittivity and medium monitors and their complete sampled regions.
-- Fixed EME mode-solver monitor frequency handling for interpolated cell modes, including reduced-data storage, basis conversion, and cases where some requested modes are unavailable.
-- Fixed mode solves failing with an `IndexError` when the mode plane coincided with, or lay beyond, the outermost grid point along its normal direction. Where the correction could still be computed it was in some cases taken from the wrong side of the plane. Finite-grid corrections are now computed against the original simulation grid, and are skipped with a warning when the plane is not bracketed by that grid. A mode plane placed exactly on the simulation boundary is now rejected with an explanatory error instead of failing inside the grid machinery.
-- Fixed `Simulation.to_gds_file()` retaining lower-priority geometry on the same GDS layer beneath thresholded custom-medium structures, including custom optical media wrapped in `MultiPhysicsMedium`.
-- Fixed EME validation and classification to inspect the electromagnetic material stored in `MultiPhysicsMedium.optical`. A wrapped `AnisotropicMedium`, `FullyAnisotropicMedium` or custom medium is now seen by the bent-anisotropy checks, the global-frame custom-medium guard, and the reciprocity check that rejects non-reciprocal fully anisotropic media, all of which previously treated a wrapped medium as absent.
-- Fixed 2D unstructured charge monitor data to preserve separate material-side values at coincident interface nodes.
-- Fixed frequency tracking rotating mode phases instead of aligning them, and mode profiles not being normalized in the dot-product convention their amplitudes are decomposed in. Recorded amplitudes and phases can change for lossy modes, so stored results may need re-baselining.
-- Adjoint runs now immediately report failed simulation tasks, including server-provided failure details, instead of processing unavailable gradient data.
-- Fixed a duplicated density unit conversion that made the transient heat characteristic-time estimate 1e18 too small, so the excessive-simulation-time warning fired for every physically meaningful `UnsteadyHeatAnalysis`.
-- In a 2D `Charge` simulation, a monitor that is also flat along one of the two resolved axes now records a line instead of failing. `SteadyCapacitanceMonitor`, `SteadyElectricFieldMonitor` and `SteadyCurrentDensityMonitor` still need two non-zero dimensions, and now say so before the simulation runs rather than failing during postprocessing.
-- `HeatChargeSimulation` now reports a heat boundary condition placed where no solid material is present: an error when nothing else anchors the temperature -- previously the condition was silently dropped, and a steady solve left unanchored that way returned non-physical values under a successful task status -- and a warning when another condition still anchors it.
-- A slice taken across a material interface no longer reports one material on both sides of it. Where the grid holds a node per side — how a heterojunction carries its band offset, or a contact resistance its temperature step — a line profile now keeps both values at distinct coordinates, separated by a small fraction of the local sample spacing, so the step is no longer merged away when the profile is selected from, interpolated, or reordered. Because both samples now sit just off the interface, its own coordinate no longer names one: select a side, or pass `method="nearest"`. A 2D plane slice of a 3D simulation is fixed the same way. A slice lying exactly along an interface can only report one side and now warns, instead of silently choosing one by its position in the grid. Slicing a tetrahedral dataset works again where the plane cuts a cell at more than two of its vertices.
-- `UnsteadyHeatAnalysis.initial_temperature` and `background_temperature` now reject infinite and NaN scalars, and a `SpatialDataArray` initial temperature must be real, non-empty and on finite coordinates. These previously passed validation and reached the solver as an unusable initial condition.
-- Custom doping is no longer dropped at a doping box face whose coordinate is not representable in single precision, such as the ±0.11 µm bounds of a 220 nm layer. A mesh node sitting exactly on such a face was treated as outside the box and doped to zero; it now takes the box's concentration. Charge results for devices with a junction on a layer face change accordingly.
-- Fixed two-element real arrays being incorrectly parsed as complex numbers during deserialization.
-- Fixed symmetric ``Simulation.to_gds`` and ``Simulation.to_gds_file`` exports for nonzero simulation centers to reflect around the simulation center.
-- Changing `config.adjoint.default_wavelength_fraction` or `config.adjoint.minimum_spacing_fraction` no longer warns that remote gradients ignore them; both now take effect for remote gradients.
-- Fixed 3D PEC shape gradients so that surface points within half a grid cell of an edge are integrated as PEC instead of dielectric.
+- Corrected PEC, PEC2D and surface-impedance metal shape gradients, including overlaps, curved surfaces, cutouts, dielectric contacts, anisotropic surroundings and two-dimensional geometries.
+- Corrected charge transport, small-signal response and self-heating power under nonuniform temperature, including Fermi-Dirac statistics; affected temperatures and currents can change, while isothermal results are unaffected.
+- Corrected EME interpolation, monitor-frequency handling and basis conversion, and report unsupported mode settings earlier; regenerate older results that report inconsistent mode frequencies.
+- Microwave transmission-line data now retains every mode index, using NaN for modes without impedance specifications and returning field data when all impedance specifications are unset.
+- Corrected charge-sweep bias coordinates, duplicates, capacitance and resistance outputs; capacitance stencils narrower than `1e-7 V` return NaN, and a single-bias resistance is `None`.
+- Unstructured datasets now validate mesh indices, preserve indices without optional mesh tools and reject arithmetic between incompatible meshes.
+- Improved charge-sweep initialization and convergence near equilibrium, in strong inversion, with floating metals, at high bias and in wide-bandgap devices with impact ionization.
+- Autograd-traced `PolySlab` geometries now support geometry queries and plane/tilted-plane sections without crashes.
+- Corrected charge-contact and gate potentials using metal work functions and the `VoltageBC` reference: the background semiconductor, otherwise the lowest-priority semiconductor structure.
+- Corrected optical queries, local mode solves, conductor priority and anisotropy checks for `MultiPhysicsMedium`; optical queries require an optical component, and wrapping `Medium2D` is rejected.
+- Corrected unstructured-data selection and slicing across material interfaces, preserving distinct material-side values; select a side explicitly or use `method="nearest"` when the interface itself has no sample.
+- Surface recombination now accepts supported semiconductor/insulator and same-material semiconductor interfaces.
+- Corrected mode normalization, phase tracking, tensorial and backward modes, low-frequency conductive media and boundary-plane handling; lossy-mode amplitudes and phases may change, and boundary-plane solves report actionable errors.
+- Corrected `AutoGrid` and `QuasiUniformGrid` refinement near narrow features, periodic boundaries, simulation edges and unshadowed overrides, avoiding unnecessary sliver cells while preserving local grid-size constraints.
+- Corrected spatial-array inputs and singleton-coordinate handling in custom heat/charge perturbations, with actionable errors for unsupported extra coordinates.
+- Corrected material permittivity, refractive-index and subpixel handling for custom, anisotropic, PEC/PMC and lossy-metal media, including constant `CustomSellmeier` contributions.
+- Corrected geometry containment, clipping, reflections and scaling for slanted or self-intersecting slabs, transformed geometries, circular arcs and disjoint boxes.
+- Corrected local far-field projection bounds, downsampling, windowing, angular slices and y-normal Poynting signs; invalid line projections in 2D are rejected, and projection data retains its specified medium.
+- Improved `ABCBoundary`, `ModeABCBoundary` and internal-absorber accuracy and stability on coarse grids and where conductors cross absorber planes.
+- Corrected adjoint gradients near interfaces, absorbing/periodic boundaries and symmetry planes, including tapered/dilated slabs, cylinder bounds and custom-medium frequency scaling; forward and adjoint runs now use matching grids.
+- Corrected charge small-signal conductance, capacitance and bias coordinates, including Fermi-Dirac statistics, Schottky contacts and insulator-adjacent driven contacts.
+- Spatially varying `HeatSource.rate` fields are now applied correctly instead of being ignored.
+- Corrected custom/dispersive/anisotropic medium conversions, plotting and validation to preserve conductivity, gain settings, negative permittivity, spatial variation and reference-frequency perturbations.
+- Temperature monitors in isothermal charge simulations now report the solved lattice temperature instead of 0 K.
+- Corrected loading and resaving batches, downloading mode/component-modeler simulations, results without solver logs and output paths containing dots.
+- Corrected mode filtering, sorting and reduced simulations to preserve fields, monitors, attributes and mode-plane bounds, and validate custom impedance paths.
+- GDS exports now preserve custom-medium priority when thresholded structures overlap lower-priority geometry on the same layer.
+- Adjoint runs now report failed simulation tasks and server failure details immediately.
+- Corrected the transient-heat characteristic-time estimate and its excessive-runtime warning.
+- Heat-boundary conditions now respect geometry tolerance and report placements without solid material, preventing silently unanchored steady heat solves.
+- Corrected doping at box faces, contact boundaries and thin Gaussian-doping boxes, and sample finite out-of-plane doping/generation data at the actual 2D simulation plane.
+- Corrected array serialization to preserve real two-element arrays, transposed spatial-coordinate associations, singleton EME sweep dimensions and complex VTU data.
+- Corrected GDS holes, multipart exports and off-center symmetry reflections, and preserved shared interfaces during polygon cleanup and boundary plotting.
+- Corrected EME anisotropic mode matching and lossy-mode normalization, coefficient indexing and basis conversion after selecting or reordering sweeps, frequencies, ports or modes.
+- Corrected 2D and symmetry-expanded charge fields, vector signs, whole-device characteristics and monitor voltage coordinates.
+- Corrected charge-terminal composition and contact/interface handling for repeated boundary entries, touching metals, mixed ohmic/Schottky faces, surface recombination and split semiconductor structures.
+- Corrected the DC electron-capacitance sign so electron and hole capacitances are both positive in reverse bias.
+- Corrected charge-medium permittivity plots, negative-permittivity logarithmic scaling and boundary-condition plots for overlaps, multipart regions and holes.
+- Corrected optimization-helper gradients for complex PyTorch outputs, convolution/filtering, ramp projections, curvature penalties and interpolation bounds, including singleton inputs and complex fill values.
+- Automatic runtimes now include custom-pulse delays, and narrow-band Gaussian pulse-width calculations avoid numerical cancellation.
+- Corrected complex phase display in perturbation plots.
+- Corrected adjoint-gradient temporal normalization for beam and custom field/current source parameters, including bandwidth and forward normalization settings.
+- Corrected PML and far-field warnings and removed repeated direct-solver and EME mode-count warnings.
+- Corrected import-order-dependent failures in model subclasses, including inverse-design metrics.
+- Schottky barrier validation now uses the correct lattice or heat-sink temperature for `VarshniEnergyBandGap` semiconductors.
+- Corrected charge contact potentials and same-material junction currents with band-gap narrowing, including double-counted Fermi-Dirac degeneracy; affected band diagrams, flat-band/breakdown voltages and high-doping results can change.
+- Corrected broadband fixed-in-plane-wavevector sources, including negative incidence angles, and reject bandwidths too close to the critical frequency.
+- Optical homogeneity checks now ignore medium names and user attributes when the optical models match.
+- Local subpixel mode results now support public current and voltage integrals.
+- Corrected diffraction-order phase and evanescent-order outputs; evanescent amplitudes, powers and newly recorded fields are zero.
+- Oversized EME port offsets now report a `port_offsets` validation error.
+- Concurrent logging, including batch uploads, no longer fails intermittently or mixes warning/output state between threads.
+- Corrected `Si_MultiPhysics` silicon electron mobility from 1471 to 1417 cm²/V/s, reducing lightly doped values by up to 3.7%; set `mobility_n.mu=1471.0` to reproduce previous results.
+- RF component-modeler status, cost and monitoring failures now include the server’s task-block explanation.
+- Corrected inverse-design integer/category sampling, genetic-algorithm elitism and Bayesian numeric categories; integer spans exclude the upper bound, so use `(n, n + 1)` to select one integer.
+- Corrected microwave wave-impedance signs, time-domain current integrals, collinear-wire inductance, symmetry-expanded conductor paths and backward-port source placement.
+- Simulation and EME subsections now honor symmetry and preserve the full requested region.
+- Corrected local-cache reuse after reduced mode runs or cache-directory changes, and prevent reused output paths from caching results for the wrong simulation.
+- Corrected time-domain Poynting vectors for complex fields and phase handling in electric/magnetic vector plots.
+- `Simulation.n_max` now returns the maximum refractive index at the highest source central frequency instead of raising an error.
+- Corrected continued inverse-design optimization, multimode objective validation, result deletion/history and DataFrame import/export with auxiliary data.
+- Field/mode dot products now return empty results when frequency or mode selections do not overlap.
+- Diverged heat/conduction solves now report `diverged` with suggested remedies, retain their results and are not billed.
+- Corrected source and PEC-frame placement far from the coordinate origin on fine grids, preventing one-cell shifts.
+- Fixed `UnicodeEncodeError` crashes in console and log output when the output stream cannot encode a character, for example after the upload in `web.Job.estimate_cost()` on Windows with the cp1252 code page; transfer arrows now fall back to ASCII and other such characters print as `?`.
+- Fixed `from tidy3d import web` raising `PermissionError` when access to the configuration folder is denied, for example in a sandbox on Windows; Tidy3D now uses the temporary configuration folder, as it already did for a folder it cannot write to.
+- Fixed `renormalize_fields` on far-field projection data. For `FieldProjectionAngleData`, `FieldProjectionKSpaceData` and `DirectivityData`, the returned monitor now carries the new `proj_distance`, so `directivity` and `flux_from_projected_fields()` no longer return wrong values or raise `KeyError` after re-projection. For these and `FieldProjectionCartesianData`, field components that share one array are no longer scaled more than once.
 
 ### Removed
 
-- Removed `tidy3d.plugins.microwave` and the terminal half of `tidy3d.plugins.smatrix`, including `TerminalComponentModeler`, its lumped and wave ports and the RF material library, after their move to `flexcompute-rf`; the old import paths now report the `flexcompute.rf.tidy3d` replacement before they fail, and the modal component modeler is unaffected.
+- Removed `tidy3d.plugins.microwave`, terminal component-modeler classes and the RF material library; migrate to `flexcompute.rf.tidy3d`, while the modal component modeler remains available.
 
 ### Breaking Changes
 
-- Removed `sweep_index` from sweep-invariant EME mode, flux, correction, and aggregate-overlap data; singleton axes in released legacy result datasets are normalized, while multi-entry legacy axes must be selected or migrated before loading.
-- Removed `EMESweepSpec.sweep_modes` and `EMESimulationData.port_modes_list_sweep`; `EMESimulationData.port_modes_tuple` now exposes the single shared port basis used by all supported sweeps.
-- EME overlap FlexCredit estimates now include both per-cell self-overlap and per-interface cross-overlap tasks, including the union of interfaces required by periodicity sweeps, so estimated costs increase for existing jobs.
-- Removed the deprecated `EMEFreqSweep`; list physical frequencies directly in `EMESimulation.freqs` and use `EMEModeSpec.interp_spec`, or migrate saved frequency-sweep results with an earlier Tidy3D version by multiplying their base frequencies by `freq_scale_factors`.
-- Selecting a `voltage` when plotting charge monitor data now requires a bias the simulation solved at; a value between two recorded bias points raises `DataError` instead of quietly snapping to the nearest one. This applies to unstructured (2D and 3D) monitor data as well as the Cartesian data recorded by a line or point monitor.
+- Accelerated charge simulations now use the direct linear solver by default, increasing robustness but potentially using more memory and credits; set `linear_solver="iterative"` to preserve the previous solver choice.
+- Ohmic-contact metals and connected metals with `work_function` now apply it to their insulator-face potentials and require `electron_affinity` on every semiconductor; unset the ohmic metal’s `work_function`, or use a separate medium without it, to preserve previous behavior.
+- Removed `EMESweepSpec.sweep_modes`, `EMESimulationData.port_modes_list_sweep` and redundant sweep axes from invariant EME data; use `port_modes_tuple` for the shared port basis, and select or migrate multi-entry legacy axes before loading.
+- Removed `EMEFreqSweep`; use physical `EMESimulation.freqs` and `EMEModeSpec.interp_spec`, and migrate saved frequency sweeps with an earlier version by multiplying base frequencies by `freq_scale_factors`.
+- Charge-monitor plotting now requires a solved voltage exactly, instead of selecting the nearest bias implicitly.
+- `CurrentBC` is no longer accepted in conduction simulations, on the non-accelerated charge solver or on contacts touching only insulators.
+- Constructing `BroadbandPulse` now requires `tidy3d-extras`, including before attaching the pulse to a source.
+- Charge media no longer expose optical methods/settings or accept `heat_spec`; use static `permittivity` and `MultiPhysicsMedium(optical=..., heat=..., charge=...)` for coupled properties, while obsolete optical settings in saved files warn and are ignored.
+- `TriangleMesh` now rejects near-zero-area triangles; pass `remove_degenerate_faces=True` to `TriangleMesh.from_stl`, `from_triangles` or another mesh factory to remove them explicitly.
+- `NumericalStructureConfig.compute_derivatives` now receives declared `NumericalDerivativeQuery` results through `query_results` instead of `derivative_helper`.
+- Point-cloud field/permittivity and dipole-emission monitors are no longer `Box` subclasses; their read-only `center`, `size` and `bounds` derive from `points`.
+- Accelerated self-heating charge simulations now conduct heat through metals with a solid heat medium, applying heat conditions on their outer faces; temperatures/currents can change, and removing the metal’s `SolidMedium` preserves previous thermal behavior.
+- Thermal contact resistance in accelerated self-heating charge simulations now rejects edges meeting a third structure, including heat-conducting metals or insulators.
+- Uncontacted metals touching semiconductors in accelerated charge simulations now require `VoltageBC`, `CurrentBC` or `InsulatingBC`; the latter preserves the former insulating behavior.
+- Uncontacted metals touching a terminal now join it, while bridges between incompatible terminals are rejected; gates on one source can merge, and explicit `InsulatingBC` preserves the previous insulation.
+- Uncontacted metals surrounded by insulators now float at zero charge in accelerated charge simulations, with disconnected pieces floating independently; use `InsulatingBC` to retain the previous result.
+- `PolySlab.from_gds` and `ComplexPolySlab.from_gds` now reject merged polygons with holes or no area; use `Geometry.from_gds(..., merge_adjacent=True)` for layouts containing holes.
+- `SimulationData.apply_phase` now returns phased data without modifying its inputs, including complex arrays and datasets; use the returned object.
+- Local bent-mode solving now requires `tidy3d-extras` and a local mode-solver license; alternatively run `ModeSimulation` on the server with `web.run(...)`.
 
 ### Planned Deprecation
 
-- Deprecated the `FieldProjector.trapezoid` helper, which is no longer used by the local field projection and will be removed in Tidy3D 2.13; use `numpy.trapezoid` instead.
-- `tidy3d.rf` now carries only the RF classes defined under `tidy3d.components` and will be removed in 3.0; RF development continues in `flexcompute.rf.tidy3d`.
-- Explicitly setting ``precision="single"`` or ``precision="auto"`` on optical, EME, or microwave/RF mode specs is deprecated; use ``"double"`` instead, which is already the default for all of them. ``"auto"`` resolves to single precision unless the mode solve contains a good conductor, so it carries the same accuracy risk.
-- `unstructured=False` is deprecated on `TemperatureMonitor` and `SteadyPotentialMonitor`, the only heat-charge monitors that still accept it, and will be removed in Tidy3D 3.0; use `to_spatial_data_array()` on the monitor data where a Cartesian `SpatialDataArray` is needed.
+- Deprecated `FieldProjector.trapezoid`; use `numpy.trapezoid` instead.
+- `tidy3d.rf` now exposes only RF classes retained under `tidy3d.components` and is scheduled for removal in 3.0; use `flexcompute.rf.tidy3d`.
+- Explicit `precision="single"` and `precision="auto"` mode specifications are deprecated; use `"double"`, which is already the default.
+- Cartesian `unstructured=False` recording on temperature/potential monitors is deprecated for removal in 3.0; convert unstructured results with `to_spatial_data_array()`.
+- `ModeSolver` execution and `tidy3d.plugins.mode.web` are deprecated for removal in 3.0; use `ModeSimulation` and `tidy3d.web.run`.
+
+## [2.12.2] - 2026-10-27
+
+### Added
+
+- Added `tidy3d troubleshoot` CLI group with `connection`, `environment`, and `report` subcommands that produce paste-friendly support bundles matching the Tidy3D issue-report template, plus `tidy3d.web.diagnose_environment()` and `tidy3d.web.diagnose_report()` helpers for Python users.
+
+### Changed
+
+- `tidy3d diagnose-connection` is replaced by `tidy3d troubleshoot connection`.
+
+### Fixed
+
+- Fixed the sign and magnitude of autograd gradients with respect to `Cylinder.length`.
+- Fixed post-submission cost estimation for batches of `ModalComponentModeler` and `TerminalComponentModeler`, which caused `Batch.run()` and `Batch.monitor()` to fail.
+- Raised the minimum `certifi` version to 2026.10.19, which no longer trusts the emSign ECC Root CA - G3 certificate authority.
 
 ## [2.12.1] - 2026-09-29
 
@@ -356,9 +250,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - Changed the dipole emission plugin to deprecate `DipoleEmissionStudyData.radiation_intensity_transfer()` and its position-resolved counterpart in favor of the angular radiation transfer methods.
+- Sped up `import tidy3d` by building the component modeler and custom medium schemas on first use, and by making message logging and fast-validation setup cheaper.
 
 ### Fixed
 
+- `Simulation.to_gdstk`, `Simulation.to_gds` and `Simulation.to_gds_file` now cut structures that are infinite in the exported plane (for example an infinite substrate), including structures with a custom medium, at the simulation bounds. Previously the polygons with infinite coordinates were passed to the `gdstk` boolean operation, which does not handle non-finite coordinates: depending on the coordinates and the platform, the structure was silently missing from the export or the process aborted, and a structure with a custom medium that is infinite in the plane could not be exported.
 - Reduced validation time when bent anisotropic EME simulations use length sweeps or are reused during mode-solver setup.
 - `HeatChargeSimulation` now detects invalid volume-mesh connectivity early and retries automatically instead of failing later with an unclear conversion error.
 - `HeatChargeSimulation` now warns when `relative_min_dl` overrides a mesh size requested through `dl_bulk` or through a grid refinement region or line.
@@ -2639,8 +2535,8 @@ which fields are to be projected is now determined automatically based on the me
 - Job and Batch classes for better simulation handling (eventually to fully replace webapi functions).
 - A large number of small improvements and bug fixes.
 
-[2.13.0.dev1]: https://github.com/flexcompute/tidy3d/compare/v2.13.0.dev0...v2.13.0.dev1
-[2.13.0.dev0]: https://github.com/flexcompute/tidy3d/compare/v2.12.1...v2.13.0.dev0
+[2.13.0]: https://github.com/flexcompute/tidy3d/compare/v2.12.2...v2.13.0
+[2.12.2]: https://github.com/flexcompute/tidy3d/compare/v2.12.1...v2.12.2
 [2.12.1]: https://github.com/flexcompute/tidy3d/compare/v2.12.0...v2.12.1
 [2.12.0]: https://github.com/flexcompute/tidy3d/compare/v2.11.2...v2.12.0
 [2.11.2]: https://github.com/flexcompute/tidy3d/compare/v2.11.1...v2.11.2

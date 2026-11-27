@@ -13,6 +13,7 @@ if TYPE_CHECKING:
 
 import numpy as np
 from flexcompute.core.validation import raise_first_error
+from flexcompute.em.lumped_element.validation import grid_too_coarse_message
 from pydantic import (
     Field,
     NonNegativeFloat,
@@ -296,18 +297,12 @@ class RectangularLumpedElement(LumpedElement, Box):
         sheet, so each axis transverse to the ``voltage_axis`` needs at least two grid cells. With
         fewer, the dual-cell snap and neighbor probe degenerate -- otherwise surfacing during
         volumetric resolution as a cryptic "zero volume", ``IndexError``, or divide-by-zero."""
-        num_cells = grid.num_cells
         if subject is None:
             subject = f"lumped element '{self.name}'"
-        for axis in range(3):
-            if axis == self.voltage_axis or num_cells[axis] >= 2:
-                continue
-            raise SetupError(
-                f"Grid is too coarse along the '{'xyz'[axis]}' axis for {subject} at "
-                f"'{self.center}': it is realized as a single-grid-cell-wide "
-                f"Medium2D sheet and needs at least two grid cells along each axis transverse to "
-                f"its 'voltage_axis'. Refine the 'GridSpec' along '{'xyz'[axis]}'."
-            )
+        if message := grid_too_coarse_message(
+            self.voltage_axis, self.center, grid.num_cells, subject
+        ):
+            raise SetupError(message)
 
     @cached_property
     def _voltage_axis_2d(self) -> Axis2D:
@@ -561,10 +556,10 @@ class CoaxialLumpedResistor(LumpedElement):
         # A thin check for field order: as a field error, Pydantic reports it together with the
         # model's other field errors. The construction path runs after the model is built and
         # raises one error.
-        from flexcompute.core._migration.em.lumped_element.schema import (
+        from flexcompute.em.lumped_element.schema import (
             CoaxialLumpedResistor as CoaxialLumpedResistorSchema,
         )
-        from flexcompute.core._migration.em.lumped_element.validation import (
+        from flexcompute.em.lumped_element.validation import (
             validate_center_finite,
         )
 
@@ -1114,10 +1109,10 @@ class _AdmittanceFitter(MicrowaveBaseModel, ABC):
         # A thin check for field order: as a field error, Pydantic reports it together with the
         # model's other field errors. The construction path runs after the model is built and
         # raises one error.
-        from flexcompute.core._migration.em.lumped_element.schema import (
+        from flexcompute.em.lumped_element.schema import (
             CircuitImpedanceModel as CircuitImpedanceModelSchema,
         )
-        from flexcompute.core._migration.em.lumped_element.validation import (
+        from flexcompute.em.lumped_element.validation import (
             validate_fit_freq_range,
         )
 

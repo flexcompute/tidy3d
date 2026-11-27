@@ -123,8 +123,8 @@ def run(
     the input structure.
 
     **Path behavior**
-      - **Single simulation:** results are downloaded to ``f"{path}.hdf5"`` when ``path`` is
-        provided without a suffix.
+      - **Single simulation:** results are downloaded to ``f"{path}.hdf5"`` unless ``path``
+        already ends in ``.hdf5``, ``.hdf5.gz`` or ``.h5``.
       - **Multiple simulations:** ``path`` is treated as a **directory**, and each
         task will write its own results file inside that directory.
 
@@ -281,8 +281,8 @@ def run(
     key_prefix = ""
     if len(h2sim) == 1:
         if path is not None:
-            # user may submit the same simulation multiple times and not specify an extension, but dir path
-            if not Path(path).suffixes:
+            # a dot in the name (e.g. "sim_wl1.55") is not a data-file extension
+            if not Path(path).name.lower().endswith((".hdf5", ".hdf5.gz", ".h5")):
                 path = f"{path}.hdf5"
                 console = get_logging_console()
                 console.log(f"Changed output path to {path}")

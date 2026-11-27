@@ -9,7 +9,6 @@ from tidy3d.components.monitor import (
     FieldProjectionKSpaceMonitor,
     FieldProjectionSurface,
 )
-from tidy3d.exceptions import DataError
 
 from .base import AbstractFieldProjectionData
 
@@ -107,25 +106,4 @@ class FieldProjectionKSpaceData(AbstractFieldProjectionData):
             Copy of this :class:`.FieldProjectionKSpaceData` with fields re-projected
             to ``proj_distance``.
         """
-        if self.monitor and not self.monitor.far_field_approx:
-            raise DataError(
-                "Fields projected without invoking the far field approximation "
-                "cannot be re-projected to a new distance."
-            )
-
-        # the phase factor associated with the old distance must be removed
-        r = self.coords_spherical["r"][..., None]
-        old_phase = self.propagation_factor(
-            dist=r, k=self.k[None, None, None, :], is_2d_simulation=self.is_2d_simulation
-        )
-
-        # the phase factor associated with the new distance must be applied
-        new_phase = self.propagation_factor(
-            dist=proj_distance, k=self.k, is_2d_simulation=self.is_2d_simulation
-        )
-
-        # net phase
-        phase = new_phase[None, None, None, :] / old_phase
-
-        # compute updated fields and their coordinates
-        return self.make_renormalized_data(phase, proj_distance)
+        return self._renormalize_far_fields(proj_distance)

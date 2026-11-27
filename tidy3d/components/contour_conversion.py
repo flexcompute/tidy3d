@@ -98,6 +98,17 @@ def _coord_step_min(values: ArrayFloat1D) -> float:
     return float(np.min(diffs)) if diffs.size > 0 else np.inf
 
 
+def _uniform_plane_coords(
+    bb_min: Sequence[float], bb_max: Sequence[float], scale: float, axis: int, plane_position: float
+) -> Coords:
+    """Sampling coordinates spaced by ``scale`` in-plane, at ``plane_position`` along ``axis``."""
+    x, y, z = (
+        plane_position if dim == axis else np.arange(bb_min[dim], bb_max[dim] + scale * 0.9, scale)
+        for dim in range(3)
+    )
+    return Coords(x=x, y=y, z=z)
+
+
 def _resolve_axis(
     coord_arrays: tuple[ArrayFloat1D, ArrayFloat1D, ArrayFloat1D], axis: int | None
 ) -> int:
@@ -512,17 +523,7 @@ def gdstk_contours_from_dataarray(
                 scale = min(scale, *step_candidates)
             if scale <= 0:
                 raise ValueError("Failed to determine a positive contour sampling scale.")
-            coords = Coords(
-                x=np.arange(bb_min[0], bb_max[0] + scale * 0.9, scale)
-                if axis != 0
-                else plane_position_use,
-                y=np.arange(bb_min[1], bb_max[1] + scale * 0.9, scale)
-                if axis != 1
-                else plane_position_use,
-                z=np.arange(bb_min[2], bb_max[2] + scale * 0.9, scale)
-                if axis != 2
-                else plane_position_use,
-            )
+            coords = _uniform_plane_coords(bb_min, bb_max, scale, axis, plane_position_use)
             eps_slice = np.real(np.asarray(coords.spatial_interp(data, interp_method))).squeeze(
                 axis=axis
             )
@@ -658,17 +659,7 @@ def _custom_medium_slice_dataarray(
         if scale <= 0:
             raise ValueError("Failed to determine a positive contour sampling scale.")
 
-        coords = Coords(
-            x=np.arange(bb_min[0], bb_max[0] + scale * 0.9, scale)
-            if axis != 0
-            else plane_position_use,
-            y=np.arange(bb_min[1], bb_max[1] + scale * 0.9, scale)
-            if axis != 1
-            else plane_position_use,
-            z=np.arange(bb_min[2], bb_max[2] + scale * 0.9, scale)
-            if axis != 2
-            else plane_position_use,
-        )
+        coords = _uniform_plane_coords(bb_min, bb_max, scale, axis, plane_position_use)
         contour_scale = scale
 
     eps_diagonal = medium._interp_eps_diagonal_on_grid(eps_spatial=eps_components, coords=coords)

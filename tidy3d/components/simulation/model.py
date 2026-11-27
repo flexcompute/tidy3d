@@ -21,10 +21,7 @@ from tidy3d.components.medium import (
     Medium,
     ProtectedOpticalMediumPlacementType3D,
 )
-from tidy3d.components.medium.protected import (
-    has_protected_media,
-    protected_fdtd_monitor_policy_error,
-)
+from tidy3d.components.medium.protected import has_protected_media
 from tidy3d.components.microwave.source import LumpedVoltageSource
 from tidy3d.components.monitor import (
     AbstractMediumPropertyMonitor,
@@ -59,7 +56,6 @@ if TYPE_CHECKING:
 
 
 from . import adjoint as _adjoint_methods
-from . import boundaries as _boundaries_methods
 from . import construction as _construction_methods
 from . import export as _export_methods
 from . import grid as _grid_methods
@@ -818,10 +814,7 @@ class Simulation(AbstractYeeGridSimulation):
     to_gds_file = _export_methods.to_gds_file
 
     # SimulationAdjoint
-    _flux_adjoint_helper_parent_names = _adjoint_methods._flux_adjoint_helper_parent_names
     _is_flux_adjoint_helper_monitor = _adjoint_methods._is_flux_adjoint_helper_monitor
-    _monitor_validation_label = _adjoint_methods._monitor_validation_label
-    _monitor_validation_index = _adjoint_methods._monitor_validation_index
     _with_adjoint_monitors = _adjoint_methods._with_adjoint_monitors
     _make_adjoint_monitors = _adjoint_methods._make_adjoint_monitors
     _freqs_adjoint = _adjoint_methods._freqs_adjoint
@@ -832,10 +825,6 @@ class Simulation(AbstractYeeGridSimulation):
     _warn_rf_license = _rf_integration_methods._warn_rf_license
 
     # SimulationModeIntegration
-    _validate_modes_size = _mode_integration_methods._validate_modes_size
-    _validate_num_cells_in_mode_objects = (
-        _mode_integration_methods._validate_num_cells_in_mode_objects
-    )
     complex_fields = _mode_integration_methods.complex_fields
     _has_lossy_mode_decomposition_feature = (
         _mode_integration_methods._has_lossy_mode_decomposition_feature
@@ -843,7 +832,6 @@ class Simulation(AbstractYeeGridSimulation):
 
     # SimulationRuntime
     _simple_bc = _runtime_methods._simple_bc
-    _validate_size = _runtime_methods._validate_size
     _run_time = _runtime_methods._run_time
     _resolve_run_time = _runtime_methods._resolve_run_time
     frequency_range = _runtime_methods.frequency_range
@@ -856,7 +844,6 @@ class Simulation(AbstractYeeGridSimulation):
     nyquist_step = _runtime_methods.nyquist_step
 
     # SimulationMaterials
-    _validate_scene = _materials_methods._validate_scene
     _check_custom_medium_geometry_overlap = _materials_methods._check_custom_medium_geometry_overlap
     mediums = _materials_methods.mediums
     medium_map = _materials_methods.medium_map
@@ -874,12 +861,9 @@ class Simulation(AbstractYeeGridSimulation):
     # SimulationMonitors
     _projection_monitor_mediums_in_bounds = _monitors_methods._projection_monitor_mediums_in_bounds
     _projection_monitor_media_on_plane = _monitors_methods._projection_monitor_media_on_plane
-    _validate_monitor_size = _monitors_methods._validate_monitor_size
-    _validate_time_monitors_num_steps = _monitors_methods._validate_time_monitors_num_steps
     _monitors_data_size = _monitors_methods._monitors_data_size
     monitors_data_size = _monitors_methods.monitors_data_size
-    _validate_datasets_not_none = _monitors_methods._validate_datasets_not_none
-    _warn_time_monitors_outside_run_time = _monitors_methods._warn_time_monitors_outside_run_time
+    _monitor_media = _monitors_methods._monitor_media
     monitor_medium = _monitors_methods.monitor_medium
 
     # SimulationTFSF
@@ -890,30 +874,13 @@ class Simulation(AbstractYeeGridSimulation):
     _dipole_emission_background_index = _tfsf_methods._dipole_emission_background_index
     _aux_tfsf_source = _tfsf_methods._aux_tfsf_source
     aux_fields = _tfsf_methods.aux_fields
-    _validate_tfsf_structure_intersections = _tfsf_methods._validate_tfsf_structure_intersections
     _fixed_angle_sources = _tfsf_methods._fixed_angle_sources
     _is_periodic_fixed_angle = _tfsf_methods._is_periodic_fixed_angle
 
     # SimulationSources
     _source_medium = _sources_methods._source_medium
-    _thin_lens_source_plane_cells = _sources_methods._thin_lens_source_plane_cells
-    _thin_lens_setup_work_units = _sources_methods._thin_lens_setup_work_units
-    _thin_lens_setup_work_limit = _sources_methods._thin_lens_setup_work_limit
-    _thin_lens_monitor_setup_evaluations = _sources_methods._thin_lens_monitor_setup_evaluations
-    _thin_lens_min_background_index = _sources_methods._thin_lens_min_background_index
-    _validate_gaussian_like_beam_background_medium = (
-        _sources_methods._validate_gaussian_like_beam_background_medium
-    )
-    _validate_gaussian_like_beam_backgrounds = (
-        _sources_methods._validate_gaussian_like_beam_backgrounds
-    )
-    _validate_thin_lens_setup_size = _sources_methods._validate_thin_lens_setup_size
-
-    # SimulationBoundaries
-    _num_non_pml_cells = _boundaries_methods._num_non_pml_cells
 
     # SimulationGrid
-    _validate_lumped_element_grid_size = _grid_methods._validate_lumped_element_grid_size
     num_cells = _grid_methods._simulation_num_cells
     _num_computational_grid_points_dim = _grid_methods._num_computational_grid_points_dim
     num_computational_grid_points = _grid_methods.num_computational_grid_points
@@ -937,7 +904,7 @@ class Simulation(AbstractYeeGridSimulation):
     @model_validator(mode="after")
     @always_validate
     def _run_after_validators(self) -> Self:
-        """Fold the boundaries of zero-size axes and build the scene."""
+        """Fold the boundaries of zero-size axes and warn about RF licensing."""
         # Fold the boundaries of zero-size axes here because public code reads the folded
         # `boundary_spec`: the grid build, `num_pml_layers` and the solver upload. The translation
         # folds them too, and their checks, the AutoGrid wavelength check and the generated grid
@@ -948,8 +915,9 @@ class Simulation(AbstractYeeGridSimulation):
             # skipped by the class-level guard
             return self
 
-        # Build the scene, then warn about RF licensing.
-        self._validate_scene()
+        # Kept on the client because the warning is logged once per session and reads the user's
+        # configuration.
+        self._warn_rf_license()
         return self
 
     def _preprocess_cache_ineligibility(self) -> tuple[str, tuple[str | int, ...]] | None:
@@ -1044,23 +1012,7 @@ class Simulation(AbstractYeeGridSimulation):
         source_required: bool = True
             If ``True``, validation will fail in case no sources are found in the simulation.
         """
-        # run before super(): catches a degenerate (single-cell transverse axis) line element with a
-        # clear message, ahead of the finalized-simulation build that would otherwise surface it as a
-        # cryptic "zero volume" probe error
-        self._validate_protected_asset_policy()
-        self._validate_lumped_element_grid_size()
-        super().validate_pre_upload()
         log.begin_capture()
-        self._validate_size()
-        self._validate_monitor_size()
-        self._validate_gaussian_like_beam_backgrounds()
-        self._validate_thin_lens_setup_size()
-        self._validate_modes_size()
-        self._validate_num_cells_in_mode_objects()
-        self._validate_datasets_not_none()
-        self._validate_tfsf_structure_intersections()
-        self._warn_time_monitors_outside_run_time()
-        self._validate_time_monitors_num_steps()
         from tidy3d.em.translate.fdtd.validation import validate_pre_upload
 
         try:
@@ -1134,13 +1086,3 @@ class Simulation(AbstractYeeGridSimulation):
             if error is not None:
                 reject(position, error)
         raise SetupError(joint_error)
-
-    def _validate_protected_asset_policy(self) -> None:
-        """Reject monitor outputs that expose protected material properties."""
-        if not has_protected_media(self):
-            return
-
-        for monitor_index, monitor in enumerate(self.monitors):
-            error_message = protected_fdtd_monitor_policy_error(monitor, monitor_index)
-            if error_message:
-                self._raise_validation_error_at_loc(error_message, "monitors", monitor_index)

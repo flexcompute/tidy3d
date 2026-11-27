@@ -27,7 +27,7 @@ if TYPE_CHECKING:
 
 def _medium_numerics() -> Any:
     """Import shared medium kernels after Pydantic model rebuilds finish."""
-    from flexcompute.core._migration.em.numerical.raw import medium as medium_numerics
+    from flexcompute.em.numerical.raw import medium as medium_numerics
 
     return medium_numerics
 
@@ -94,7 +94,7 @@ class Sellmeier(DispersiveMedium):
         """Assert passive medium if `allow_gain` is False."""
         # Thin check that calls the core rule. ``import tidy3d`` builds ``Sellmeier`` (built at
         # import), so it stays off the construction path.
-        from flexcompute.core._migration.em.material.medium.validation import (
+        from flexcompute.em.material.medium.validation import (
             validate_sellmeier_passivity,
         )
 
@@ -109,11 +109,11 @@ class Sellmeier(DispersiveMedium):
         """Assert modulated permittivity cannot be <= 0."""
         # Thin field adapter that calls the core rule (built at import: ``import tidy3d``
         # builds ``Sellmeier``).
-        from flexcompute.core._migration.em.material.medium.validation import (
+        from flexcompute.core.validation import raise_first_error
+        from flexcompute.em.material.medium.validation import (
             max_modulations,
             validate_sellmeier_modulation,
         )
-        from flexcompute.core.validation import raise_first_error
 
         raise_first_error(validate_sellmeier_modulation(max_modulations(val)[0]), ValidationError)
         return val

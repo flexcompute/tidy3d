@@ -16,20 +16,11 @@ from tidy3d.components.grid.snapping import (
 from tidy3d.components.medium import PECMedium
 from tidy3d.components.mode.geometry import snapped_mode_domain
 from tidy3d.components.monitor import (
-    AbstractModeMonitor,
-    FieldMonitor,
-    ModeMonitor,
     ModeTimeMonitor,
 )
 from tidy3d.components.source.field import AbstractModeSource
 from tidy3d.components.source.frame import PECFrame
 from tidy3d.components.structure import Structure
-from tidy3d.exceptions import (
-    SetupError,
-    Tidy3dError,
-    format_chained_exception_message,
-)
-from tidy3d.log import log
 
 from .materials import _medium_can_be_lossy
 
@@ -39,8 +30,6 @@ if TYPE_CHECKING:
     from tidy3d.compat import Self
     from tidy3d.components.boundary import InternalAbsorber
     from tidy3d.components.medium import MediumType
-    from tidy3d.components.source.field import ModeSource
-    from tidy3d.components.types import Axis
 
 from . import constants
 
@@ -237,90 +226,6 @@ def _finalized_optical_medium_map(self: Any) -> dict[MediumType, NonNegativeInt]
     medium_set = {structure._optical_medium for structure in self._finalized_volumetric_structures}
     medium_set.add(Structure._get_optical_medium(self.medium))
     return {medium: index for index, medium in enumerate(medium_set)}
-
-
-def _validate_finalized(self: Any) -> None:
-    """Validate that after adding pec frames simulation setup is still valid."""
-
-    try:
-        _ = self._finalized
-    except Exception as e:
-        raise Tidy3dError(
-            format_chained_exception_message(
-                "Simulation fails after requested mode source PEC frames are added.", e
-            )
-        ) from e
-
-
-def _validate_modes_size(self: Any) -> None:
-    """Warn if mode sources or monitors have a large number of points."""
-
-    def warn_mode_size(
-        monitor: AbstractModeMonitor | ModeTimeMonitor, msg_header: str, custom_loc: list
-    ) -> None:
-        """Warn if a mode component has a large number of points."""
-        num_cells = np.prod(self.discretize_monitor(monitor).num_cells)
-        if num_cells > constants.WARN_MODE_NUM_CELLS:
-            consolidated_logger.warning(
-                msg_header + f"has a large number ({num_cells:1.2e}) of grid points. "
-                "This can lead to solver slow-down and increased cost. "
-                "Consider making the size of the component smaller, as long as the modes "
-                "of interest decay by the plane boundaries.",
-                custom_loc=custom_loc,
-            )
-
-    with log as consolidated_logger:
-        for src_ind, source in enumerate(self.sources):
-            if isinstance(source, AbstractModeSource):
-                # Make a monitor so we can call ``discretize_monitor``
-                monitor = FieldMonitor(
-                    center=source.center,
-                    size=source.size,
-                    name="tmp",
-                    freqs=[source.source_time._freq0],
-                    colocate=False,
-                )
-                msg_header = f"Mode source at sources[{src_ind}] "
-                custom_loc = ["sources", src_ind]
-                warn_mode_size(monitor=monitor, msg_header=msg_header, custom_loc=custom_loc)
-
-    with log as consolidated_logger:
-        for mnt_ind, monitor in enumerate(self.monitors):
-            if isinstance(monitor, (AbstractModeMonitor, ModeTimeMonitor)):
-                msg_header = f"Mode monitor '{monitor.name}' "
-                custom_loc = ["monitors", mnt_ind]
-                warn_mode_size(monitor=monitor, msg_header=msg_header, custom_loc=custom_loc)
-
-
-def _validate_num_cells_in_mode_objects(self: Any) -> None:
-    """Raise an error if mode sources or monitors intersect with a very small number
-    of grid cells in their transverse dimensions."""
-
-    def check_num_cells(
-        mode_object: tuple[ModeSource, ModeMonitor], normal_axis: Axis, msg_header: str
-    ) -> None:
-        disc_grid = self.discretize(mode_object)
-        _, check_axes = Box.pop_axis([0, 1, 2], axis=normal_axis)
-        for axis in check_axes:
-            sim_size = self.size[axis]
-            dim_cells = disc_grid.num_cells[axis]
-            if sim_size > 0 and dim_cells <= 2:
-                small_dim = "xyz"[axis]
-                raise SetupError(
-                    msg_header + f"is too small along the "
-                    f"'{small_dim}' axis. Less than '3' grid cells were detected. "
-                    f"Increase the size of the object along '{small_dim}'."
-                )
-
-    for source in self.sources:
-        if isinstance(source, AbstractModeSource):
-            msg_header = f"Mode source '{source.name}' "
-            check_num_cells(source, source.injection_axis, msg_header)
-
-    for monitor in self.monitors:
-        if isinstance(monitor, (ModeMonitor, ModeTimeMonitor)):
-            msg_header = f"Mode monitor '{monitor.name}' "
-            check_num_cells(monitor, monitor.normal_axis, msg_header)
 
 
 @cached_property

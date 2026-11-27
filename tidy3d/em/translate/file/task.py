@@ -1,4 +1,4 @@
-"""Task-file boundary helpers for public Tidy3D and the migrated EM schema files."""
+"""Task-file boundary helpers for public Tidy3D, plus schema-file I/O shared with result data."""
 
 from __future__ import annotations
 
@@ -27,15 +27,22 @@ def to_tidy3d_file(schema_task: object, path: str | PathLike[str]) -> str | Path
 
 
 def from_em_schema_file(path: str | PathLike[str]) -> object:
-    """Load a backend schema task file."""
+    """Load a backend schema task or result-data file."""
 
-    from flexcompute.core._migration.em.schema.tidy3d.components.base import Tidy3dBaseModel
+    from flexcompute.em.schema.tidy3d.components.base import Tidy3dBaseModel
+
+    # Registers the Thermal System schema types (ThermalSystemSimulation,
+    # ThermalSystemSimulationData), which no other schema module imports, so ``from_file`` can
+    # resolve them.
+    from flexcompute.solver.thermal_system.schema import (
+        data as _thermal_system,  # noqa: F401
+    )
 
     return Tidy3dBaseModel.from_file(path)
 
 
-def to_em_schema_file(schema_task: object, path: str | PathLike[str]) -> str | PathLike[str]:
-    """Write a backend schema task file."""
+def to_em_schema_file(schema_object: object, path: str | PathLike[str]) -> str | PathLike[str]:
+    """Write a backend schema task or result-data object."""
 
-    schema_task.to_file(path)
+    schema_object.to_file(path)
     return path

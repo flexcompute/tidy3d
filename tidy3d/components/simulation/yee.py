@@ -18,8 +18,8 @@ from tidy3d.components.data.data_array import FreqDataArray
 from tidy3d.components.grid.grid_spec import GridSpec
 from tidy3d.components.lumped_element import LumpedElementType
 from tidy3d.components.subpixel_spec import SubpixelSpec
+from tidy3d.em.translate.grid import core_schema
 from tidy3d.exceptions import ValidationError
-from tidy3d.log import log
 
 if TYPE_CHECKING:
     from tidy3d.components.structure import Structure
@@ -155,7 +155,6 @@ class AbstractYeeGridSimulation(AbstractSimulation, ABC):
         _mode_integration_methods._finalized_public_optical_medium_map
     )
     _finalized_optical_medium_map = _mode_integration_methods._finalized_optical_medium_map
-    _validate_finalized = _mode_integration_methods._validate_finalized
 
     # YeeVisualization
     plot_absorbers = _visualization_methods.plot_absorbers
@@ -182,17 +181,9 @@ class AbstractYeeGridSimulation(AbstractSimulation, ABC):
 
     # YeeMonitors
     _monitor_num_cells = _monitors_methods._monitor_num_cells
-    _validate_record_in_pml_unsupported = _monitors_methods._validate_record_in_pml_unsupported
 
     # YeeGrid
-    _layerrefinement_boundary_types = _grid_methods._layerrefinement_boundary_types
-    _internal_layerrefinement_boundary_types = (
-        _grid_methods._internal_layerrefinement_boundary_types
-    )
-    _internal_layerrefinement_merged_geos = _grid_methods._internal_layerrefinement_merged_geos
-    _internal_layerfinement_corners_and_convexity_2d = (
-        _grid_methods._internal_layerfinement_corners_and_convexity_2d
-    )
+    _core_schema = core_schema
     internal_override_structures = _grid_methods.internal_override_structures
     internal_snapping_points = _grid_methods.internal_snapping_points
     _grid_and_snapping_lines = _grid_methods._grid_and_snapping_lines
@@ -265,9 +256,3 @@ class AbstractYeeGridSimulation(AbstractSimulation, ABC):
             return SubpixelSpec()
         # 2) if it's false, apply staircasing on all material boundaries
         return SubpixelSpec.staircasing()
-
-    def validate_pre_upload(self) -> None:
-        """Validate the fully initialized simulation is ok for upload to our servers."""
-        log.begin_capture()
-        self._validate_finalized()
-        log.end_capture(self)

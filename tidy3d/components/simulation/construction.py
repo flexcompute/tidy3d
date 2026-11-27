@@ -158,7 +158,12 @@ def subsection(
                                 "not symmetric with respect to it. To preserve correct symmetry, "
                                 "the requested simulation region is expanded symmetrically."
                             )
-                        new_bounds[0][dim] = 2 * self.center[dim] - new_bounds[1][dim]
+                        half_size = max(
+                            self.center[dim] - new_bounds[0][dim],
+                            new_bounds[1][dim] - self.center[dim],
+                        )
+                        new_bounds[0][dim] = self.center[dim] - half_size
+                        new_bounds[1][dim] = self.center[dim] + half_size
 
     # symmetry and grid spec treatments could change new simulation bounds
     # thus, recreate a box instance

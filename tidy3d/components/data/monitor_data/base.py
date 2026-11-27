@@ -1,10 +1,11 @@
 from __future__ import annotations
 
 from abc import ABC
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 import autograd.numpy as np
 import xarray as xr
+from flexcompute.em.data.validation import validate_symmetry_fields_present
 from pydantic import (
     Field,
     model_validator,
@@ -32,7 +33,7 @@ from tidy3d.components.types import (
     Symmetry,
 )
 from tidy3d.components.types.monitor import MonitorType
-from tidy3d.components.validators import required_if_symmetry_present
+from tidy3d.em.translate.components import _present
 from tidy3d.exceptions import DataError
 from tidy3d.log import log
 
@@ -161,8 +162,19 @@ class AbstractFieldData(MonitorData, AbstractFieldDataset, ABC):
             )
         return self
 
-    _require_sym_center: Callable[[Any], Any] = required_if_symmetry_present("symmetry_center")
-    _require_grid_expanded: Callable[[Any], Any] = required_if_symmetry_present("grid_expanded")
+    @model_validator(mode="after")
+    def _require_symmetry_fields(self) -> Self:
+        """Require ``symmetry_center`` and ``grid_expanded`` when a symmetry is present."""
+        # Thin check kept for ``no moved schema``: field data has no moved schema and runs no
+        # construction path.
+        _present(
+            self,
+            validate_symmetry_fields_present(
+                self.symmetry,
+                {"symmetry_center": self.symmetry_center, "grid_expanded": self.grid_expanded},
+            ),
+        )
+        return self
 
     def _expanded_grid_field_coords(self, field_name: str) -> Coords:
         """Coordinates in the expanded grid corresponding to a given field component."""

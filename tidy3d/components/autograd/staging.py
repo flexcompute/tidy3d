@@ -34,6 +34,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 from tidy3d.components.data.structure_loss import _loses_power_at_surface
+from tidy3d.components.geometry.base.array import GeometryArray
 from tidy3d.components.geometry.base.geometry_group import GeometryGroup
 from tidy3d.config import config
 from tidy3d.constants import fp_eps
@@ -137,6 +138,42 @@ def _precedence_order(simulation: Simulation) -> list[int]:
     return sorted(range(len(structures)), key=lambda i: structures[i]._priority(mode))
 
 
+def _padded_bounds(bounds_min: np.ndarray, bounds_max: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Bounds widened by round-off: some geometries' ``inside`` (a PolySlab's) accepts points
+    within a tolerance of their boundary, which a bounding-box prefilter must keep."""
+    scale = np.maximum(1.0, np.maximum(np.abs(bounds_min), np.abs(bounds_max)))
+    padding = np.where(np.isfinite(scale), fp_eps * scale, 0.0)
+    return bounds_min - padding, bounds_max + padding
+
+
+def structure_index_at(
+    points: np.ndarray,
+    simulation: Simulation,
+    order: list[int],
+    containments: dict[int, _Containment],
+) -> np.ndarray:
+    """Index of the last structure in ``order`` containing each of the ``(N, 3)`` points, ``-1``
+    for none; with ``_precedence_order``, the structure whose medium the point takes. Each
+    structure is tested through its ``_Containment`` from ``containments``, so a group or array
+    tests only its members near the points."""
+    index = np.full(points.shape[0], -1)
+    if not index.size:
+        return index
+    points_min, points_max = points.min(axis=0), points.max(axis=0)
+    for structure_index in order:
+        geometry = simulation.structures[structure_index].geometry
+        bounds_min, bounds_max = _padded_bounds(*np.asarray(geometry.bounds))
+        if np.any(bounds_min > points_max) or np.any(bounds_max < points_min):
+            continue
+        near = np.flatnonzero(np.all((points >= bounds_min) & (points <= bounds_max), axis=1))
+        if near.size:
+            inside = np.asarray(
+                _containment(geometry, containments).inside(points[near]), dtype=bool
+            )
+            index[near[inside]] = structure_index
+    return index
+
+
 def sheet_opened_at(
     points: np.ndarray, axis: int, half: np.ndarray, sheet_index: int, simulation: Simulation
 ) -> np.ndarray:
@@ -170,8 +207,8 @@ def _pec_trigger_is_unconditional(structure: Structure, simulation: Simulation) 
     """
     if is_pec_surface(structure.medium, simulation):
         return True
-    if structure.background_medium is not None and is_pec_surface(
-        structure.background_medium, simulation
+    if structure._background_medium is not None and is_pec_surface(
+        structure._background_medium, simulation
     ):
         return True
     return is_pec_surface(simulation.medium, simulation)
@@ -217,8 +254,8 @@ def _fully_anisotropic_trigger(
     collection; over-inclusion costs a warning, never gradients.
     """
     media = [structure.medium, simulation.medium]
-    if structure.background_medium is not None:
-        media.append(structure.background_medium)
+    if structure._background_medium is not None:
+        media.append(structure._background_medium)
     media.extend(candidate.medium for candidate in _overlapping_structures(structure, scan_index))
     return any(medium.is_fully_anisotropic for medium in media)
 
@@ -240,8 +277,8 @@ def _metal_like_trigger(
     warning at collection, matching the legacy consumption-time warning.
     """
     media = [structure.medium, simulation.medium]
-    if structure.background_medium is not None:
-        media.append(structure.background_medium)
+    if structure._background_medium is not None:
+        media.append(structure._background_medium)
     media.extend(candidate.medium for candidate in _overlapping_structures(structure, scan_index))
     freqs = np.asarray(frequencies)
     threshold = config.adjoint.pec_detection_threshold
@@ -269,21 +306,15 @@ def effective_is_pec_at_points(
     for candidate, cand_min, cand_max in zip(
         scan_index.structures, scan_index.bounds_min, scan_index.bounds_max
     ):
-        # Some geometries intentionally include a small tolerance at their boundary.
-        # Keep those points for the exact ``inside`` predicate rather than changing
-        # the legacy effective-medium decision at a surface.
-        bounds_scale = np.maximum(1.0, np.maximum(np.abs(cand_min), np.abs(cand_max)))
-        bounds_padding = np.where(np.isfinite(bounds_scale), fp_eps * bounds_scale, 0.0)
-        candidate_min, candidate_max = cand_min - bounds_padding, cand_max + bounds_padding
+        candidate_min, candidate_max = _padded_bounds(cand_min, cand_max)
         if np.any(candidate_min > points_max) or np.any(candidate_max < points_min):
             continue
         candidate_mask = np.all((points >= candidate_min) & (points <= candidate_max), axis=1)
         candidate_indices = np.flatnonzero(candidate_mask)
         if candidate_indices.size == 0:
             continue
-        candidate_points = points[candidate_indices]
-        inside = candidate.geometry.inside(
-            candidate_points[:, 0], candidate_points[:, 1], candidate_points[:, 2]
+        inside = _containment(candidate.geometry, scan_index.containments).inside(
+            points[candidate_indices]
         )
         if np.any(inside):
             mask[candidate_indices[inside]] = float(is_pec_surface(candidate.medium, simulation))
@@ -348,23 +379,30 @@ class _SurfaceVote:
 
 
 class _Containment:
-    """``geometry.inside`` for one staged structure, testing only group members near the points.
+    """``geometry.inside`` for one structure, testing only group members near the points.
 
     One staged sample set covers one small surface patch, while ``GeometryGroup.inside`` tests
-    every member. Nested groups are flattened once and their member bounds stacked; each query
-    selects the members whose bounds overlap the points with one vectorized scan, so only nearby
-    members run the exact test.
+    every member, and ``GeometryArray.inside`` every copy. Nested groups and arrays are flattened
+    once into their members and copies and their bounds stacked (see ``_padded_bounds``); each
+    query selects the members whose bounds overlap the points with one vectorized scan, so
+    only nearby members run the exact test.
     """
 
     def __init__(self, geometry: GeometryType) -> None:
         self.geometry = geometry
-        self.members = list(self._flatten(geometry)) if isinstance(geometry, GeometryGroup) else []
+        self.members = (
+            list(self._flatten(geometry))
+            if isinstance(geometry, GeometryGroup | GeometryArray)
+            else []
+        )
         if self.members:
             bounds = np.asarray([member.bounds for member in self.members], dtype=float)
-            self.members_min, self.members_max = bounds[:, 0], bounds[:, 1]
+            self.members_min, self.members_max = _padded_bounds(bounds[:, 0], bounds[:, 1])
 
     @classmethod
     def _flatten(cls, geometry: GeometryType) -> Iterator[GeometryType]:
+        if isinstance(geometry, GeometryArray):
+            geometry = geometry._geometry_group
         if not isinstance(geometry, GeometryGroup):
             yield geometry
             return
@@ -385,6 +423,16 @@ class _Containment:
         for index in near:
             inside |= np.asarray(self.members[index].inside(*points.T))
         return inside
+
+
+def _containment(geometry: GeometryType, containments: dict[int, _Containment]) -> _Containment:
+    """``geometry``'s ``_Containment`` from ``containments``, built on first use: staging tests
+    every sample set against the same structures, and a group or array has a bounds stack to
+    build. The entry holds ``geometry``, so its ``id`` cannot be reused while cached."""
+    containment = containments.get(id(geometry))
+    if containment is None:
+        containment = containments[id(geometry)] = _Containment(geometry)
+    return containment
 
 
 def _inside_near_surface(
@@ -424,6 +472,72 @@ def _side_probes(
         )
         for side, is_outside in (("in", False), ("out", True))
     }
+
+
+def side_structure_pairs(
+    surfaces: list[tuple[np.ndarray, np.ndarray]], simulation: Simulation, own: int
+) -> list[tuple[np.ndarray, np.ndarray]]:
+    """Per sample set ``(points, normals)`` of structure ``own``, structure indices ``(N, 2, 2)``,
+    ``-1`` for none: at each sample, the media touching the surface on its ``-normal`` and
+    ``+normal`` sides, repeated for both rows of the shape kernel's pair of one-sided jumps; and
+    which samples are hidden, ``(N,)``.
+
+    The surface carries the jump between the media touching it, as if the medium across it
+    yielded. A face abutting another structure's face thus moves their shared interface, as for
+    a stack of touching layers whose thicknesses are traced with their centers held. Two traced
+    faces that coincide and move together each carry that jump, so a parameterization should
+    trace a shared interface on one of them. Where a structure of higher precedence covers
+    ``own``'s side of the face, the face is hidden: moving it changes nothing, whatever the
+    covering medium, so the kernel leaves those samples inactive.
+
+    Each side is looked up a thousandth of the side probe's offset off the sample, doubling up to
+    the probe until ``own`` holds one side and not the other: a faceted sample sits slightly
+    inside a curved surface, while an exact one resolves at once, even on a sub-cell layer. A
+    mesh's samples lie on its own flat facets, whose outward normals give the sides. Each set is
+    one local batch, so a group or array, traced or a neighbour, tests only its members near
+    that set.
+    """
+    from tidy3d.components.geometry.mesh import TriangleMesh
+
+    order = _precedence_order(simulation)
+    # precedence rank per structure index; the extra last entry ranks ``-1``, no structure
+    rank = np.full(len(order) + 1, -1)
+    rank[order] = np.arange(len(order))
+    others = [i for i in order if i != own]
+    geometry = simulation.structures[own].geometry
+    containments: dict[int, _Containment] = {}
+    containment = _containment(geometry, containments)
+    mesh = isinstance(geometry, TriangleMesh)
+    centers = _component_grid_centers(simulation.grid, "Ex")
+
+    def pairs_of(points: np.ndarray, normals: np.ndarray) -> np.ndarray:
+        reach = np.linalg.norm(
+            snap_coords_to_boundary(points, normals, centers, True, _BOUNDARY_PROBE_FRACTION)
+            - points,
+            axis=1,
+        )
+        offset = 1e-3 * reach
+        holds = np.zeros((points.shape[0], 2), dtype=bool)
+        holds[:, 0] = mesh
+        pending = np.arange(0 if mesh else points.shape[0])
+        while pending.size:
+            for column, sign in enumerate((-1, 1)):
+                shifted = points[pending] + sign * offset[pending, None] * normals[pending]
+                holds[pending, column] = containment.inside(shifted)
+            pending = pending[
+                (holds[pending, 0] == holds[pending, 1]) & (offset[pending] < reach[pending])
+            ]
+            offset[pending] = np.minimum(2 * offset[pending], reach[pending])
+        touching, hidden = [], np.zeros(points.shape[0], dtype=bool)
+        for column, sign in enumerate((-1, 1)):
+            shifted = points + sign * offset[:, None] * normals
+            removed = structure_index_at(shifted, simulation, others, containments)
+            filled = np.where(rank[removed] > rank[own], removed, own)
+            hidden |= holds[:, column] & (filled != own)
+            touching.append(np.where(holds[:, column], filled, removed))
+        return np.repeat(np.stack(touching, axis=1)[:, None, :], 2, axis=1), hidden
+
+    return [pairs_of(points, normals) for points, normals in surfaces]
 
 
 def _keep_queries_on_side(
@@ -622,7 +736,7 @@ def stage_sample_sets(
     pec_triggered = pec_unconditional or _pec_trigger_from_neighbors(
         structure, simulation, scan_index
     )
-    containment = _Containment(structure.geometry)
+    containment = _containment(structure.geometry, scan_index.containments)
 
     staged = {}
     for key, sample_set in sample_sets.items():
@@ -684,7 +798,9 @@ def stage_sample_sets(
     return staged
 
 
-def pec_sample_spacing(grid: Grid, bounds: tuple, spacing: float) -> float:
+def pec_sample_spacing(
+    grid: Grid, bounds: tuple, spacing: float, skip: tuple[int, ...] = ()
+) -> float:
     """Surface sample spacing for a PEC structure: the finest local grid step.
 
     The adaptive (material-derived) ``spacing`` collapses to its floor for bulk PEC, orders
@@ -692,13 +808,14 @@ def pec_sample_spacing(grid: Grid, bounds: tuple, spacing: float) -> float:
     staged point-cloud data; but its material scan misses a zero-thickness PEC sheet and
     keeps a vacuum spacing of a tenth of a wavelength there, leaving a polygon sheet's
     edges a few samples each. The grid sets the spacing either way; ``spacing`` is only
-    the fallback when no grid cell touches ``bounds``.
+    the fallback when no grid cell touches ``bounds``. Axes in ``skip`` (a 2D simulation's
+    zero-size axis, whose single cell can be set arbitrarily fine) are left out.
     """
     finest = min(
         (
             float(np.min(widths[touching]))
-            for widths, touching in grid_widths_near(grid, bounds)
-            if np.any(touching)
+            for axis, (widths, touching) in enumerate(grid_widths_near(grid, bounds))
+            if axis not in skip and np.any(touching)
         ),
         default=None,
     )

@@ -12,11 +12,16 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 import numpy as np
-from flexcompute.core._migration.em.numerical.raw.collar import _EDGE_COS as COLLAR_EDGE_COS
-from flexcompute.core._migration.em.numerical.raw.collar import (
+from flexcompute.em.numerical.raw.collar import _COINCIDENT as COLLAR_COINCIDENT
+from flexcompute.em.numerical.raw.collar import _EDGE_COS as COLLAR_EDGE_COS
+from flexcompute.em.numerical.raw.collar import (
     _EDGE_NEIGHBORS as COLLAR_EDGE_NEIGHBORS,
 )
-from flexcompute.core._migration.em.numerical.raw.collar import cells_near_source, mirror_images
+from flexcompute.em.numerical.raw.collar import (
+    cells_near_source,
+    distinct_neighbors,
+    mirror_images,
+)
 
 from tidy3d.config import config
 from tidy3d.em.translate.sample_sets import CollarSamplingData, IndexedDataArray
@@ -33,12 +38,14 @@ from .collar_diagnostics import (
     warn_near_cut,
 )
 from .staging import (
+    _containment,
     _point_data_array,
     _precedence_order,
     effective_is_pec_at_points,
     grid_widths_near,
     is_pec_surface,
     sheet_opened_at,
+    structure_index_at,
 )
 
 if TYPE_CHECKING:
@@ -52,6 +59,7 @@ if TYPE_CHECKING:
     )
 
     from .spacing import SamplingScanIndex
+    from .staging import _Containment
     from .types import PathType
 
 # collar (exterior stress sleeve) defaults, in cells across the surface (see
@@ -157,6 +165,7 @@ def _structure_active_surface(
     flat = bounds_max - bounds_min <= 0.0
     sheet = bool(np.any(flat))
     is_pec_structure = is_pec_surface(structure.medium, simulation)
+    containment = _containment(structure.geometry, scan_index.containments)
     order = _precedence_order(simulation)
     later = [simulation.structures[i] for i in order[order.index(structure_index) + 1 :]]
     planar = [a for a in range(3) if a not in invariant_axes(simulation)]
@@ -171,7 +180,7 @@ def _structure_active_surface(
         if sheet:
             # on the sheet's plane, where the samples lie up to their float precision
             in_plane_points = np.where(flat, bounds_min, sample_points)
-            on_sheet = structure.geometry.inside(*in_plane_points.T)
+            on_sheet = containment.inside(in_plane_points)
             surface, gone = _sheet_masks(
                 normals, sample_set.staging.pec_sampling, is_pec_structure, flat, on_sheet
             )
@@ -183,12 +192,11 @@ def _structure_active_surface(
         sides = []
         for sign in (-1.0, 1.0):
             probes = sample_points + sign * probe * normals
-            x, y, z = probes[:, 0], probes[:, 1], probes[:, 2]
             is_pec = effective_is_pec_at_points(probes, simulation, scan_index) > 0
-            own = structure.geometry.inside(x, y, z)
+            own = containment.inside(probes)
             if not is_pec_structure:
                 for other in later:
-                    own &= ~other.geometry.inside(x, y, z)
+                    own &= ~_containment(other.geometry, scan_index.containments).inside(probes)
             sides.append((is_pec, own))
         (pec_minus, own_minus), (pec_plus, own_plus) = sides
         outward_sign.append(np.where(pec_plus & ~pec_minus, -1.0, 1.0))
@@ -276,7 +284,7 @@ def _sample_cell_sizes(grid: Grid, points: np.ndarray, skip: list[int]) -> np.nd
 
 
 def _collar_cell_scale(
-    grid: Grid, points: np.ndarray, normals: np.ndarray, skip: list[int]
+    grid: Grid, points: np.ndarray, normals: np.ndarray, skip: list[int], surface: np.ndarray
 ) -> np.ndarray:
     """Per sample: the cell scale of the collar's rigid depth and taper.
 
@@ -288,9 +296,10 @@ def _collar_cell_scale(
     cells deep instead of a few coarse ones. On a uniform grid this is the grid step. Where
     the samples lie farther apart than the cells across the surface, the scale grows so the
     rigid depth closes the gaps between them (it is a union of balls around the samples).
+    Both are read from the ``surface`` samples (a mask), coinciding ones counted once: an
+    operand face a boolean operation removed, or copies of a face its operands share, would
+    crowd the nearest neighbors and hide an edge.
     """
-    from scipy.spatial import cKDTree
-
     widths = np.zeros(points.shape)
     for axis in range(3):
         if axis not in skip:
@@ -301,17 +310,19 @@ def _collar_cell_scale(
 
     scale = extent(normals)
     spacing = np.zeros(points.shape[0])
-    if points.shape[0] > 1:
-        distance, neighbors = cKDTree(points).query(
-            points, k=min(COLLAR_EDGE_NEIGHBORS, points.shape[0])
+    surface = np.flatnonzero(surface)
+    if surface.size > 1:
+        distance, neighbors = distinct_neighbors(
+            points[surface], normals[surface], points, COLLAR_EDGE_NEIGHBORS
         )
-        for column in range(1, neighbors.shape[1]):
-            other = normals[neighbors[:, column]]
+        # a sample's own position is its nearest neighbor: neither turned nor apart
+        for column in range(neighbors.shape[1]):
+            other = normals[surface[neighbors[:, column]]]
             turned = np.abs(np.sum(other * normals, axis=1)) < COLLAR_EDGE_COS
             scale = np.where(turned, np.maximum(scale, extent(other)), scale)
             # spacing to the nearest sample of the same surface (a sheet's opposite face
             # coincides with it)
-            neighbor = ~turned & (distance[:, column] > 0.0)
+            neighbor = ~turned & (distance[:, column] > COLLAR_COINCIDENT)
             spacing = np.where(neighbor & (spacing == 0.0), distance[:, column], spacing)
     # a normal along skipped axes only (a face parallel to a 2D plane) crosses no cell
     scale = np.where(scale > 0.0, scale, _sample_cell_sizes(grid, points, skip))
@@ -399,7 +410,9 @@ def _domain_sides(simulation: Simulation) -> tuple[list[tuple[int, int]], list[t
     return closed, absorbing
 
 
-def _collar_medium_structure_index(points: np.ndarray, simulation: Simulation) -> np.ndarray:
+def _collar_medium_structure_index(
+    points: np.ndarray, simulation: Simulation, containments: dict[int, _Containment]
+) -> np.ndarray:
     """Index of the highest-precedence non-PEC (3D) structure containing each point, ``-1`` otherwise.
 
     Precedence follows the simulation: priority, then list order. PEC structures never
@@ -407,15 +420,13 @@ def _collar_medium_structure_index(points: np.ndarray, simulation: Simulation) -
     """
     from tidy3d.components.medium import Medium2D
 
-    index = np.full(points.shape[0], -1.0)
-    x, y, z = points[:, 0], points[:, 1], points[:, 2]
-    for structure_index in _precedence_order(simulation):
-        structure = simulation.structures[structure_index]
-        if is_pec_surface(structure.medium, simulation) or isinstance(structure.medium, Medium2D):
-            continue
-        inside = structure.geometry.inside(x, y, z)
-        index[inside] = float(structure_index)
-    return index
+    order = [
+        i
+        for i in _precedence_order(simulation)
+        if not is_pec_surface(medium := simulation.structures[i].medium, simulation)
+        and not isinstance(medium, Medium2D)
+    ]
+    return structure_index_at(points, simulation, order, containments).astype(float)
 
 
 def _flat_interface_faces(
@@ -425,6 +436,7 @@ def _flat_interface_faces(
     medium_index: np.ndarray,
     simulation: Simulation,
     skip: list[int],
+    containments: dict[int, _Containment],
 ) -> np.ndarray:
     """Per collar cell and axis, ``(N, 3)``: the face to its upper neighbor along the axis lies
     on a dielectric interface flat and normal to that axis (the kernel's ``flat_interface``).
@@ -443,9 +455,9 @@ def _flat_interface_faces(
         """The structure holding each probe column at the given heights along ``axis``."""
         points = columns.copy()
         points[:, :, axis] = heights
-        return _collar_medium_structure_index(points.reshape(-1, 3), simulation).reshape(
-            heights.shape
-        )
+        return _collar_medium_structure_index(
+            points.reshape(-1, 3), simulation, containments
+        ).reshape(heights.shape)
 
     for axis in range(3):
         if axis in skip:
@@ -722,7 +734,7 @@ def collar_sampling_data(
     # surface shared by two structures gets the same collar from either one, whatever grid
     # their far sides see
     sample_cell = _sample_cell_sizes(grid, all_points, invariant)
-    sample_scale = _collar_cell_scale(grid, all_points, all_normals, invariant)
+    sample_scale = _collar_cell_scale(grid, all_points, all_normals, invariant, ~removed)
     sample_offset = COLLAR_OFFSET_CELLS * sample_scale
     sample_taper = COLLAR_TAPER_CELLS * sample_scale
     sample_reach = sample_offset + sample_taper + sample_cell
@@ -797,7 +809,9 @@ def collar_sampling_data(
         all_points[on_surface],
         local_cell,
     )
-    medium_index = _collar_medium_structure_index(cell_centers[keep], simulation)
+    medium_index = _collar_medium_structure_index(
+        cell_centers[keep], simulation, scan_index.containments
+    )
     _warn_collar_media(structure, simulation, cell_centers[keep], cell_sizes[keep], medium_index)
     flat_interface = _flat_interface_faces(
         cell_indices[keep],
@@ -806,6 +820,7 @@ def collar_sampling_data(
         medium_index,
         simulation,
         invariant,
+        scan_index.containments,
     )
     return CollarSamplingData(
         points=_point_data_array(cell_centers[keep]),

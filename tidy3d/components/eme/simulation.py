@@ -6,9 +6,14 @@ import gc
 from typing import TYPE_CHECKING, Any, Literal
 
 import numpy as np
+from flexcompute.em.numerical.raw.mode import (
+    EME_MAX_GROWTH_EXPONENT,
+    eme_mode_growth_exponent,
+    filtered_mode_keep_mask,
+)
 from pydantic import Field, NonNegativeFloat, field_validator, model_validator
 
-from tidy3d._runtime import always_validate, fast_validation_active
+from tidy3d._runtime import always_validate
 from tidy3d.components.base import cached_property, keyed_cache
 from tidy3d.components.boundary import BoundarySpec, PECBoundary
 from tidy3d.components.data.monitor_data import ElectromagneticFieldData, ModeSolverData
@@ -20,7 +25,8 @@ from tidy3d.components.material.tensor_rotation import (
 )
 from tidy3d.components.medium import AbstractCustomMedium, AnisotropicMedium, FullyAnisotropicMedium
 from tidy3d.components.medium.protected import assert_no_protected_media
-from tidy3d.components.monitor import AbstractModeMonitor, ModeSolverMonitor
+from tidy3d.components.mode.solver import TOL_EIGS
+from tidy3d.components.monitor import ModeSolverMonitor
 from tidy3d.components.scene import Scene
 from tidy3d.components.simulation import (
     AbstractYeeGridSimulation,
@@ -30,13 +36,10 @@ from tidy3d.components.simulation import (
 from tidy3d.components.structure import Structure
 from tidy3d.components.types import TYPE_TAG_STR, Axis, FreqArray
 from tidy3d.components.types.base import discriminated_union
-from tidy3d.components.validators import (
-    validate_freqs_min,
-    validate_freqs_not_empty,
-)
 from tidy3d.components.viz import add_ax_if_none, equal_aspect
-from tidy3d.config import config
 from tidy3d.constants import C_0, fp_eps, inf
+from tidy3d.em.translate.components import from_schema
+from tidy3d.em.translate.grid import at_core
 from tidy3d.exceptions import SetupError, ValidationError
 from tidy3d.log import NoOpProgress, Progress, get_logging_console, log
 
@@ -66,7 +69,7 @@ if TYPE_CHECKING:
     from pydantic import NonNegativeInt, PositiveInt
 
     from tidy3d.compat import Self
-    from tidy3d.components.data.data_array import EMESMatrixDataArray
+    from tidy3d.components.data.data_array import EMESMatrixDataArray, ModeIndexDataArray
     from tidy3d.components.grid.grid import Grid
     from tidy3d.components.material.tensor_rotation import EMEAnisotropicMedium
     from tidy3d.components.mode.data.sim_data import ModeSimulationData
@@ -98,27 +101,6 @@ if TYPE_CHECKING:
         def add_task(self, *args: Any, **kwargs: Any) -> object | None: ...
 
         def update(self, task_id: object | None, *args: Any, **kwargs: Any) -> None: ...
-
-
-# maximum numbers of simulation parameters
-WARN_MONITOR_DATA_SIZE_GB = 10
-MAX_MONITOR_INTERNAL_DATA_SIZE_GB = 50
-MAX_SIMULATION_DATA_SIZE_GB = 50
-WARN_MODE_NUM_CELLS = 1e5
-MAX_MODE_NUM_CELLS = 5e6
-WARN_COEFF_DATA_SIZE_GB = 0.5
-WARN_PORT_MODES_DATA_SIZE_GB = 0.5
-
-
-# eme specific simulation parameters
-WARN_NUM_SAMPLING_POINTS = 20
-MAX_NUM_SAMPLING_POINTS = 500
-MAX_NUM_FREQS = 2000
-MAX_NUM_SWEEP = 100
-
-
-# constraint can be slow with too many modes
-WARN_CONSTRAINT_NUM_MODES = 50
 
 
 # dummy run time for conversion to FDTD sim
@@ -457,9 +439,6 @@ class EMESimulation(AbstractYeeGridSimulation):
         "for a large number of modes. The option 'passive' can serve as regularization "
         "for the field continuity requirement and give more physical results.",
     )
-
-    _freqs_not_empty = validate_freqs_not_empty()
-    _freqs_lower_bound = validate_freqs_min()
 
     @equal_aspect
     @add_ax_if_none
@@ -816,20 +795,22 @@ class EMESimulation(AbstractYeeGridSimulation):
         freqs = list(self.freqs)
         mode_planes = self.eme_grid.mode_planes
         mode_specs = [self._internal_mode_spec(i) for i in range(self.eme_grid.num_cells)]
-        for i in range(self.eme_grid.num_cells):
-            monitor = ModeSolverMonitor(
-                center=mode_planes[i].center,
-                size=mode_planes[i].size,
-                name=f"_eme_mode_solver_monitor_{i}",
-                freqs=freqs,
-                mode_spec=mode_specs[i],
-                colocate=False,
-                # EME integrates overlaps/flux on the native Yee grid; declare it so
-                # consumers that honor `use_colocated_integration` (smatrix_in_basis,
-                # the staging convention) default to Yee rather than colocated.
-                use_colocated_integration=False,
-            )
-            monitors.append(monitor)
+        # Core already logged each mode spec's warnings once, at its path in `eme_grid_spec`.
+        with log.suppress_output():
+            for i in range(self.eme_grid.num_cells):
+                monitor = ModeSolverMonitor(
+                    center=mode_planes[i].center,
+                    size=mode_planes[i].size,
+                    name=f"_eme_mode_solver_monitor_{i}",
+                    freqs=freqs,
+                    mode_spec=mode_specs[i],
+                    colocate=False,
+                    # EME integrates overlaps/flux on the native Yee grid; declare it so
+                    # consumers that honor `use_colocated_integration` (smatrix_in_basis,
+                    # the staging convention) default to Yee rather than colocated.
+                    use_colocated_integration=False,
+                )
+                monitors.append(monitor)
         return monitors
 
     @property
@@ -862,86 +843,21 @@ class EMESimulation(AbstractYeeGridSimulation):
     @model_validator(mode="after")
     @always_validate
     def _run_after_validators(self) -> Self:
-        """Run post-init validations in an explicit, dependency-aware order."""
-        if fast_validation_active():
-            # fast mode keeps only the step that changes the model; every other call
-            # in this chain checks and would be skipped by the class-level guard
-            normalize_boundaries_for_zero_dims(self, warn_on_change=False)
-            return self
-        self._structures_not_at_edges()
-        self._validate_scene()
+        """Fold the boundaries of zero-size axes; core runs every check of the simulation."""
         # Folded here because `_as_fdtd_sim` and the grid read the folded `boundary_spec`.
         normalize_boundaries_for_zero_dims(self, warn_on_change=False)
-        super()._run_after_validators()
-        self._validate_eme_grid()
-        self._validate_mode_solver_monitors()
-        self._validate_cell_index_pairs()
-        self._validate_record_in_pml_unsupported()
-        return self
-
-    def _validate_eme_grid(self) -> Self:
-        _ = self.eme_grid
-        return self
-
-    def _validate_mode_solver_monitors(self) -> Self:
-        _ = self.mode_solver_monitors
-        return self
-
-    def _validate_cell_index_pairs(self) -> Self:
-        _ = self.mode_solver_monitors
         return self
 
     def validate_pre_upload(self) -> None:
         """Validate the fully initialized EME simulation is ok for upload to our servers."""
         assert_no_protected_media(self, "EME simulations")
-        super().validate_pre_upload()
+        from tidy3d.em.translate.eme.validation import validate_pre_upload
+
         log.begin_capture()
-        self._validate_sweep_spec_size()
-        self._validate_size()
-        self._validate_monitor_size()
-        self._validate_modes_size()
-        self._validate_constraint()
-        # self._warn_monitor_interval()
-        log.end_capture(self)
-
-    def _validate_constraint(self) -> None:
-        """Constraint can be slow with too many modes. Warn in this case."""
-        constraint = self.constraint
-        max_num_modes = self.max_num_modes
-        if constraint is not None and max_num_modes > WARN_CONSTRAINT_NUM_MODES:
-            log.warning(
-                f"The simulation has 'constraint={constraint}', and the maximum "
-                f"number of EME modes in the simulation is '{max_num_modes}'. "
-                f"Using more than '{WARN_CONSTRAINT_NUM_MODES}' modes together with "
-                "a constraint can significantly slow down the simulation. Consider "
-                "reducing the number of modes or setting 'constraint=None'."
-            )
-
-    # uncomment once interval_space != 1 is supported in any monitors
-    # def _warn_monitor_interval(self):
-    #    """EMEModeSolverMonitor does not use interval_space in propagation direction."""
-    #    for monitor in self.monitors:
-    #        if isinstance(monitor, EMEModeSolverMonitor):
-    #            if monitor.interval_space[self.axis] != 1:
-    #                log.warning(
-    #                    "'EMEModeSolverMonitor' has 'interval_space != 1' "
-    #                    "in the propagation axis. This value is not used; "
-    #                    "it always monitors every EME cell."
-    #                )
-
-    def _validate_sweep_spec_size(self) -> None:
-        """Make sure sweep spec is not too large."""
-        if config.simulation.skip_size_checks:
-            return
-
-        if self.sweep_spec is None:
-            return
-        num_sweep = self.sweep_spec.num_sweep
-        if num_sweep > MAX_NUM_SWEEP:
-            raise SetupError(
-                f"Simulation 'sweep_spec' has 'num_sweep={num_sweep}, "
-                f"which exceeds the maximum allowed '{MAX_NUM_SWEEP}'."
-            )
+        try:
+            validate_pre_upload(self)
+        finally:
+            log.end_capture(self)
 
     @cached_property
     def _anisotropic_validation_freqs_by_cell(self) -> tuple[FreqArray, ...]:
@@ -1034,143 +950,6 @@ class EMESimulation(AbstractYeeGridSimulation):
         """Whether ``rotation`` is effectively the identity."""
         return np.allclose(rotation, np.eye(3), atol=fp_eps, rtol=0)
 
-    def _validate_size(self) -> None:
-        """Ensures the simulation is within size limits before simulation is uploaded."""
-        if config.simulation.skip_size_checks:
-            return
-
-        num_freqs = len(self.freqs)
-        if num_freqs > MAX_NUM_FREQS:
-            raise SetupError(
-                f"Simulation has {num_freqs:.2e} frequencies, "
-                f"a maximum of {MAX_NUM_FREQS:.2e} are allowed."
-            )
-        num_sampling_points = self._num_sampling_points
-        if num_sampling_points > MAX_NUM_SAMPLING_POINTS:
-            raise SetupError(
-                f"Simulation has {num_sampling_points:.2e} frequency sampling points, "
-                f"a maximum of {MAX_NUM_SAMPLING_POINTS:.2e} are allowed. Mode solving "
-                f"is repeated at each sampling point, so EME simulations with too many "
-                f"frequencies can be slower and more expensive than FDTD simulations. "
-                f"Consider using 'EMEModeSpec.interp_spec' instead for a faster approximate solution."
-            )
-        if num_sampling_points > WARN_NUM_SAMPLING_POINTS:
-            log.warning(
-                f"Simulation has {num_sampling_points:.2e} frequency sampling points. Mode solving "
-                f"is repeated at each sampling point, so EME simulations with too many "
-                f"frequencies can be slower and more expensive than FDTD simulations. "
-                f"Consider using 'EMEModeSpec.interp_spec' instead for a faster approximate solution."
-            )
-
-    def _validate_monitor_size(self) -> None:
-        """Ensures the monitors aren't storing too much data before simulation is uploaded."""
-
-        if config.simulation.skip_size_checks:
-            return
-
-        total_size_gb = 0
-        with log as consolidated_logger:
-            datas = self.monitors_data_size
-            for monitor_ind, (monitor_name, monitor_size) in enumerate(datas.items()):
-                monitor_size_gb = monitor_size / 1e9
-
-                # specific warning for store_coeffs
-                if monitor_name == self.coeffs_full_monitor.name:
-                    if monitor_size_gb > WARN_COEFF_DATA_SIZE_GB:
-                        consolidated_logger.warning(
-                            f"Simulation 'coeffs' have estimated storage size "
-                            f"{monitor_size_gb:1.2f}GB. "
-                            "Consider setting 'store_coeffs=False' "
-                            "or reducing the number of frequencies, modes, "
-                            "EME cells, or sweep indices.",
-                        )
-                    total_size_gb += monitor_size_gb
-                    continue
-
-                # specific warning for store_port_modes
-                if monitor_name == self.port_modes_monitor.name:
-                    if monitor_size_gb > WARN_PORT_MODES_DATA_SIZE_GB:
-                        consolidated_logger.warning(
-                            f"Simulation 'port_modes' have estimated storage size "
-                            f"{monitor_size_gb:1.2f}GB. "
-                            "Consider setting 'store_port_modes=False' "
-                            "or reducing the number of frequencies, modes, or sweep indices.",
-                        )
-                    total_size_gb += monitor_size_gb
-                    continue
-
-                # general warning for user monitors
-                if monitor_size_gb > WARN_MONITOR_DATA_SIZE_GB:
-                    consolidated_logger.warning(
-                        f"Monitor '{monitor_name}' estimated storage is {monitor_size_gb:1.2f}GB. "
-                        "Consider making it smaller, using fewer frequencies, or spatial or "
-                        "temporal downsampling using 'interval_space' and 'interval', respectively.",
-                        custom_loc=["monitors", monitor_ind],
-                    )
-
-                total_size_gb += monitor_size_gb
-
-        if total_size_gb > MAX_SIMULATION_DATA_SIZE_GB:
-            raise SetupError(
-                f"Simulation's monitors have {total_size_gb:.2f}GB of estimated storage, "
-                f"a maximum of {MAX_SIMULATION_DATA_SIZE_GB:.2f}GB are allowed. Note that "
-                "this estimate includes the port modes if 'store_port_modes' is 'True' "
-                "and the 'coeffs' if 'store_coeffs' is 'True'."
-            )
-
-        # Make sure that internal storage from mode solvers also does not exceed the limit.
-        for monitor in self.mode_solver_monitors:
-            num_cells = self._monitor_num_cells(monitor)
-            solver_bytes = monitor.storage_size(num_cells=num_cells, tmesh=0)
-            # ``precision='auto'`` may promote to double precision at solve time; count it
-            # conservatively (matching the runtime overlap estimator) so a promoted job cannot
-            # slip past this internal-storage limit.
-            if monitor.mode_spec.precision == "auto":
-                solver_bytes *= 2
-            solver_data = solver_bytes / 1e9
-            if solver_data > MAX_MONITOR_INTERNAL_DATA_SIZE_GB:
-                raise SetupError(
-                    f"Estimated internal storage of monitor '{monitor.name}' is "
-                    f"{solver_data:1.2f}GB, which is larger than the maximum allowed "
-                    f"{MAX_MONITOR_INTERNAL_DATA_SIZE_GB:.2f}GB. Consider making it smaller, "
-                    "using fewer frequencies, or spatial or temporal downsampling using "
-                    "'interval_space' and 'interval', respectively."
-                )
-
-    def _validate_modes_size(self) -> None:
-        """Warn if mode sources or monitors have a large number of points."""
-        if config.simulation.skip_size_checks:
-            return
-
-        def warn_mode_size(monitor: AbstractModeMonitor, msg_header: str, custom_loc: list) -> None:
-            """Warn if a mode component has a large number of points."""
-            num_cells = np.prod(self.discretize_monitor(monitor).num_cells)
-            if num_cells > MAX_MODE_NUM_CELLS:
-                raise SetupError(
-                    msg_header + f"has {num_cells:.2e} computational cells "
-                    "in the transverse directions, "
-                    f"a maximum of {MAX_MODE_NUM_CELLS:.2e} are allowed."
-                )
-            if num_cells > WARN_MODE_NUM_CELLS:
-                consolidated_logger.warning(
-                    msg_header + f"has a large number ({num_cells:1.2e}) of grid points. "
-                    "This can lead to solver slow-down and increased cost. "
-                    "Consider making the size of the component smaller, as long as the modes "
-                    "of interest decay by the plane boundaries.",
-                    custom_loc=custom_loc,
-                )
-
-        with log as consolidated_logger:
-            for mnt_ind, monitor in enumerate(self.monitors):
-                if isinstance(monitor, AbstractModeMonitor):
-                    msg_header = f"Mode monitor '{monitor.name}' "
-                    custom_loc = ["monitors", mnt_ind]
-                    warn_mode_size(monitor=monitor, msg_header=msg_header, custom_loc=custom_loc)
-            for mnt_ind, monitor in enumerate(self.mode_solver_monitors):
-                msg_header = f"Internal mode solver monitor '{monitor.name}' "
-                custom_loc = ["mode_solver_monitors", mnt_ind]
-                warn_mode_size(monitor=monitor, msg_header=msg_header, custom_loc=custom_loc)
-
     @property
     def _monitors_full(self) -> tuple[EMEMonitorType, ...]:
         """All monitors, including port modes monitor."""
@@ -1227,18 +1006,6 @@ class EMESimulation(AbstractYeeGridSimulation):
                 storage_size = float(monitor.storage_size(num_cells=num_cells, tmesh=0))
             data_size[monitor.name] = storage_size
         return data_size
-
-    @property
-    def _num_sampling_points(self) -> int:
-        """Max number of sampling freqs in the simulation."""
-        freqs = set()
-        for mode_spec in self.eme_grid.mode_specs:
-            interp_spec = mode_spec.interp_spec
-            if interp_spec is None:
-                freqs |= set(self.freqs)
-            else:
-                freqs |= set(interp_spec.sampling_points(self.freqs))
-        return len(freqs)
 
     @property
     def _num_sweep(self) -> PositiveInt:
@@ -1359,6 +1126,7 @@ class EMESimulation(AbstractYeeGridSimulation):
         return max(self.eme_grid.mode_specs[0].num_modes, self.eme_grid.mode_specs[-1].num_modes)
 
     @cached_property
+    @at_core
     def grid(self) -> Grid:
         """Grid spatial locations and information as defined by `grid_spec`.
         This is the grid used in the tangential directions
@@ -1374,7 +1142,14 @@ class EMESimulation(AbstractYeeGridSimulation):
 
         # TODO: add option (true by default) to make Yee grid conformal to EME grid
 
-        return self._as_fdtd_sim.grid
+        # Core gets static values only, so the client warns about traced override structures,
+        # as the FDTD grid does.
+        self.grid_spec._warn_traced_override_structures()
+        # Core builds the grid of the translated schema, which construction's checks already
+        # built and reported when they ran, so the log stays quiet then. Without them (``validate=False``,
+        # ``fast_validation``) its warnings and errors reach the Tidy3D log, as for the FDTD grid.
+        # Building the client ``_as_fdtd_sim`` instead would run the FDTD checks again.
+        return from_schema(self._core_schema.grid)
 
     def _monitor_num_transverse_cells(self, monitor: Monitor) -> int:
         """Total number of cells transverse to propagation axis
@@ -1503,6 +1278,7 @@ class EMESimulation(AbstractYeeGridSimulation):
         new_sim = super().subsection(
             region=new_region,
             grid_spec=grid_spec,
+            symmetry=symmetry,
             warn_symmetry_expansion=warn_symmetry_expansion,
             monitors=monitors,
             remove_outside_structures=remove_outside_structures,
@@ -1563,6 +1339,102 @@ class EMESimulation(AbstractYeeGridSimulation):
         if isinstance(self.sweep_spec, EMEModeSweep) and sweep_index is not None:
             return min(int(self.sweep_spec.num_modes[sweep_index]), static_cap)
         return static_cap
+
+    @cached_property
+    def _allows_gain(self) -> bool:
+        """Whether any optical medium in the simulation allows gain."""
+        for medium in self.scene.mediums:
+            optical = Structure._get_optical_medium(medium)
+            if isinstance(optical, AnisotropicMedium):
+                components = (optical.xx, optical.yy, optical.zz)
+            else:
+                components = (optical,)
+            if any(getattr(component, "allow_gain", False) for component in components):
+                return True
+        return False
+
+    def _check_cell_mode_growth(
+        self,
+        n_complex: ModeIndexDataArray,
+        cell_index: int,
+        modes: ModeSolverData | None = None,
+    ) -> None:
+        """Check the growth over its cell of every mode the cell propagates.
+
+        With the default ``increasing_mode_tolerance`` EME propagates every mode the mode solver
+        returns, so a mode can grow along the cell, typically a guided mode whose fields reach
+        the PML. Raise when a mode's amplitude grows by more than
+        ``exp(EME_MAX_GROWTH_EXPONENT)``, which cannot be propagated, and warn when a mode gains
+        power while no medium allows gain: when its ``-Im(n_eff)`` exceeds the eigensolver's
+        relative accuracy, ``TOL_EIGS * |n_eff|``, below which it is solver noise.
+        Only the modes EME propagates are checked: the first ``num_trial`` modes at any sweep
+        point that pass ``increasing_mode_tolerance`` and any ``sort_spec`` filter. A filter on
+        a key other than ``n_eff`` or ``k_eff`` reads it from ``modes``. Call once per cell when
+        its modes are staged.
+        """
+        mode_spec = self.eme_grid.mode_specs[cell_index]
+        n_complex = n_complex.transpose("f", "mode_index")
+        n_values = n_complex.values
+        sweep_indices = [None]
+        if isinstance(self.sweep_spec, EMEModeSweep):
+            sweep_indices = range(len(self.sweep_spec.num_modes))
+        num_trial = max(self._num_trial_modes(index, cell_index) for index in sweep_indices)
+        propagated = np.arange(n_values.shape[1]) < num_trial
+        propagated &= np.all(n_values.imag >= -mode_spec.increasing_mode_tolerance, axis=0)
+        sort_spec = mode_spec.sort_spec
+        if (
+            sort_spec is not None
+            and sort_spec.keep_modes == "filtered"
+            and sort_spec.filter_key is not None
+            and (modes is not None or sort_spec.filter_key in ("n_eff", "k_eff"))
+        ):
+            if sort_spec.filter_key == "n_eff":
+                filter_metric = n_values.real
+            elif sort_spec.filter_key == "k_eff":
+                filter_metric = n_values.imag
+            else:
+                filter_metric = getattr(modes, sort_spec.filter_key)
+                filter_metric = filter_metric.transpose("f", "mode_index").values
+            propagated &= filtered_mode_keep_mask(
+                filter_metric=filter_metric,
+                filter_order=sort_spec.filter_order,
+                filter_reference=sort_spec.filter_reference,
+            )
+        length = self.eme_grid.lengths[cell_index]
+        if isinstance(self.sweep_spec, EMELengthSweep):
+            scale_factors = np.asarray(self.sweep_spec.scale_factors)
+            if scale_factors.ndim > 1:
+                scale_factors = scale_factors[:, cell_index]
+            length *= float(np.max(scale_factors))
+        k0 = 2 * np.pi * n_complex.f.values / C_0
+        exponent = np.where(propagated, eme_mode_growth_exponent(n_values, k0, length), -np.inf)
+        mode_index = n_complex.mode_index.values
+
+        unbounded = exponent > EME_MAX_GROWTH_EXPONENT
+        if np.any(unbounded):
+            raise SetupError(
+                f"EME modes at cell_index={cell_index}, "
+                f"mode_index={mode_index[unbounded].tolist()}, grow in amplitude by more than "
+                f"exp({EME_MAX_GROWTH_EXPONENT:g}) over the cell and cannot be propagated. "
+                "If the structure is passive, these are likely guided modes whose fields reach "
+                "the PML: increase the simulation size in the transverse directions. Setting "
+                "'EMEModeSpec.increasing_mode_tolerance' drops modes with more negative "
+                "Im(n_eff) from propagation."
+            )
+
+        if self._allows_gain:
+            return
+        gaining = propagated & np.any(-n_values.imag > TOL_EIGS * np.abs(n_values), axis=0)
+        if np.any(gaining):
+            growth = np.expm1(2 * exponent[gaining])
+            log.warning(
+                f"EME modes gaining power found at cell_index={cell_index}, "
+                f"mode_index={mode_index[gaining].tolist()}: their power grows by up to "
+                f"{100 * float(np.max(growth)):.3g}% over the cell although no medium allows "
+                "gain. These are likely guided modes whose fields reach the PML; try increasing "
+                "the simulation size in the transverse directions. You can also add an "
+                "'EMEModeSolverMonitor' to troubleshoot the mode solving setup."
+            )
 
     def _cell_overlap_with_trial_filter_mask(
         self, cell_overlap: EMEStageCellOverlap
@@ -1896,6 +1768,7 @@ class EMESimulation(AbstractYeeGridSimulation):
             cell_index=cell_index,
             drop_increasing=False,
         )
+        self._check_cell_mode_growth(modes.n_complex, cell_index, modes=modes)
         return EMEStageCellModes(cell_index=cell_index, modes=modes)
 
     def compute_cell_overlap(self, cell_modes: EMEStageCellModes) -> EMEStageCellOverlap:

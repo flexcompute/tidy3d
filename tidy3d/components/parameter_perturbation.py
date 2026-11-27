@@ -1907,7 +1907,7 @@ class ElectroOpticPerturbation(Tidy3dBaseModel):
         zero component, all sharing coordinates. A conductivity change is ``None`` where ``k``
         is zero.
         """
-        from flexcompute.core._migration.em.numerical.raw import medium as medium_numerics
+        from flexcompute.em.numerical.raw import medium as medium_numerics
 
         template = next(e for e in electric_field if e is not None)
         delta_eta = medium_numerics.electro_optic_delta_impermeability(

@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING, Any, ParamSpec, TypeVar, overload
 import autograd.numpy as anp
 import numpy as np
 import xarray as xr
-from flexcompute.core._migration.em.numerical.raw import spatial as filter_numerics
+from flexcompute.em.numerical.raw import spatial as filter_numerics
 
 from tidy3d.exceptions import Tidy3dError, format_chained_exception_message
 

@@ -4,8 +4,8 @@ from typing import TYPE_CHECKING
 
 import autograd.numpy as np
 import xarray as xr
-from flexcompute.core._migration.em.numerical.raw import power_loss as loss_numerics
-from flexcompute.core._migration.em.numerical.raw.grid import yee_primal_dual_widths_1d
+from flexcompute.em.numerical.raw import power_loss as loss_numerics
+from flexcompute.em.numerical.raw.grid import yee_primal_dual_widths_1d
 from pydantic import Field
 
 from tidy3d.components.data.data_array import ScalarFieldDataArray, ScalarFieldTimeDataArray

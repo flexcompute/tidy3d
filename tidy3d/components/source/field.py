@@ -7,6 +7,7 @@ from functools import partial
 from typing import TYPE_CHECKING, Any, ClassVar, Literal
 
 import numpy as np
+from flexcompute.em.numerical.raw.source_time import plane_wave_critical_frequency
 from pydantic import (
     Field,
     NonNegativeInt,
@@ -26,7 +27,6 @@ from tidy3d.components.thin_lens import AbstractThinLens
 from tidy3d.components.types import TYPE_TAG_STR, Axis, Direction
 from tidy3d.components.types.mode_spec import ModeSpecType
 from tidy3d.components.validators import (
-    assert_plane,
     assert_volumetric,
     is_close_to_glancing_angle,
     warn_backward_waist_distance,
@@ -54,7 +54,7 @@ if TYPE_CHECKING:
 
 # width of Chebyshev grid used for broadband sources (in units of pulse width)
 CHEB_GRID_WIDTH = 1.5
-# For broadband plane waves with constan in-plane k, the Chebyshev grid is truncated at
+# For broadband plane waves with constant in-plane k, the Chebyshev grid is truncated at
 # ``CRITICAL_FREQUENCY_FACTOR * f_crit``, where ``f_crit`` is the critical frequency
 # (oblique propagation).
 CRITICAL_FREQUENCY_FACTOR = 1.15
@@ -70,7 +70,6 @@ class FieldSource(Source, ABC):
 class PlanarSource(Source, ABC):
     """A source defined on a 2D plane."""
 
-    _plane_validator = assert_plane()
     use_colocated_integration: bool = Field(
         default=True,
         title="Use Colocated Integration",
@@ -472,7 +471,7 @@ class ModeSource(AbstractModeSource):
     -----
 
         Using this mode source, it is possible selectively excite one of the guided modes of a waveguide. This can be
-        computed in our eigenmode solver :class:`tidy3d.plugins.mode.ModeSolver` and implement the mode simulation in
+        computed in our eigenmode solver :class:`tidy3d.ModeSimulation` and implement the mode simulation in
         FDTD.
 
         Mode sources are normalized to inject exactly 1W of power at the central frequency.
@@ -512,7 +511,7 @@ class ModeSource(AbstractModeSource):
     See Also
     --------
 
-    :class:`tidy3d.plugins.mode.ModeSolver`:
+    :class:`tidy3d.ModeSimulation`:
         Interface for solving electromagnetic eigenmodes in a 2D plane with translational invariance in the third dimension.
 
     **Notebooks:**
@@ -665,9 +664,9 @@ class PlaneWave(AngledFieldSource, PlanarSource, BroadbandSource):
             return np.array([self.source_time._freq0])
         freq_min, freq_max = self.source_time.frequency_range_sigma(sigma=CHEB_GRID_WIDTH)
         if not self._is_periodic_fixed_angle:
-            # For frequency-dependent angles (constat in-plane k), truncate minimum frequency at
+            # For frequency-dependent angles (constant in-plane k), truncate minimum frequency at
             # the critical frequency of glancing incidence
-            f_crit = self.source_time._freq0 * np.sin(self.angle_theta)
+            f_crit = plane_wave_critical_frequency(self.source_time._freq0, self.angle_theta)
             freq_min = max(freq_min, f_crit * CRITICAL_FREQUENCY_FACTOR)
         return self._chebyshev_freq_grid(freq_min, freq_max)
 
@@ -849,7 +848,7 @@ class AbstractGaussianBeam(AngledFieldSource, PlanarSource, BroadbandSource, ABC
         sensitivity, for which the term carries the analytic profile.
         """
 
-        from flexcompute.core._migration.em.derivatives import (
+        from flexcompute.em.derivatives import (
             SourceProfile,
             SourcePullback,
             SourcePullbackKernel,

@@ -341,7 +341,7 @@ def test_mode_sorting_faq_explains_cross_frequency_tracking() -> None:
     assert "overlap-based tracking can change the order at the other frequencies" in source
     assert "within-group ordering is exact only at the frequency selected" in source
     assert "from tidy3d import web" in source
-    assert 'web.run(mode_solver, task_name="mode_sorting")' in source
+    assert 'web.run(mode_sim, task_name="mode_sorting")' in source
     assert "tidy3d.plugins.mode.web" not in source
 
 

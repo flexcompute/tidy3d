@@ -7,7 +7,9 @@ from typing import TYPE_CHECKING, ClassVar
 
 import numpy as np
 import xarray as xr
-from flexcompute.core._migration.em.material.medium.comparison import optical_medium_key
+from flexcompute.core.validation import raise_first_error
+from flexcompute.em.material.medium.comparison import optical_medium_key
+from flexcompute.em.monitor.validation import validate_projection_monitor_2d
 from pydantic import Field, PrivateAttr, model_validator
 
 from tidy3d._runtime import always_validate
@@ -25,8 +27,8 @@ from tidy3d.components.monitor import (
 )
 from tidy3d.components.structure import Structure
 from tidy3d.components.types import Coordinate
-from tidy3d.components.validators import validate_field_projection_monitors_2d
 from tidy3d.constants import C_0, MICROMETER
+from tidy3d.em.translate.components import from_component
 from tidy3d.exceptions import DataError, SetupError
 from tidy3d.log import log
 
@@ -53,6 +55,11 @@ class _RawProjectionContext(Tidy3dBaseModel):
     source_data: dict[str, FieldData]
     medium: MediumType
     projection_size: Coordinate
+
+
+def _default_origin(surfaces: tuple[FieldProjectionSurface, ...]) -> Coordinate:
+    """Average of the surface monitor centers, the origin used when none is given."""
+    return tuple(np.mean([surface.monitor.center for surface in surfaces], axis=0).tolist())
 
 
 class FieldProjector(
@@ -99,11 +106,11 @@ class FieldProjector(
         "integrates the fields at their recorded Yee positions without resampling.",
     )
 
-    origin: Coordinate | None = Field(
-        default=None,
+    origin: Coordinate = Field(
+        default_factory=lambda data: _default_origin(data["surfaces"]),
         title="Local origin",
-        description="Local origin used for defining observation points. If ``None``, uses the "
-        "average of the centers of all surface monitors.",
+        description="Local origin used for defining observation points. If not provided, uses "
+        "the average of the centers of all surface monitors.",
         json_schema_extra={"units": MICROMETER},
     )
 
@@ -111,15 +118,6 @@ class FieldProjector(
     _projection_medium: MediumType | None = PrivateAttr(default=None)
     _projection_size: Coordinate | None = PrivateAttr(default=None)
     _RAW_CONTEXT_KEY: ClassVar[str] = "raw_projection_context"
-
-    @model_validator(mode="after")
-    @always_validate
-    def _check_origin_set(self) -> Self:
-        """Sets ``.origin`` as the average of centers of all surface monitors if not provided."""
-        if self.origin is None:
-            centers = np.array([surface.monitor.center for surface in self.surfaces])
-            object.__setattr__(self, "origin", tuple(np.mean(centers, axis=0)))
-        return self
 
     @cached_property
     def is_2d_simulation(self) -> bool:
@@ -507,7 +505,7 @@ class FieldProjector(
         near_monitors: list[FieldMonitor],
         normal_dirs: list[Direction],
         pts_per_wavelength: int = PTS_PER_WVL,
-        origin: Coordinate = None,
+        origin: Coordinate | None = None,
     ) -> Self:
         """Constructs :class:`FieldProjection` from a list of surface monitors and their directions.
 
@@ -527,11 +525,12 @@ class FieldProjector(
             Local origin used for defining observation points. If ``None``, uses the
             average of the centers of all surface monitors.
         """
+        surfaces = cls._surfaces_from_monitors(near_monitors, normal_dirs)
         return cls(
             sim_data=sim_data,
-            surfaces=cls._surfaces_from_monitors(near_monitors, normal_dirs),
+            surfaces=surfaces,
             pts_per_wavelength=pts_per_wavelength,
-            origin=origin,
+            origin=_default_origin(surfaces) if origin is None else origin,
         )
 
     @classmethod
@@ -547,7 +546,7 @@ class FieldProjector(
         medium: MediumType,
         dimensionality: Literal["auto", "2D", "3D"] = "auto",
         pts_per_wavelength: int = PTS_PER_WVL,
-        origin: Coordinate = None,
+        origin: Coordinate | None = None,
         far_field_approx: bool = True,
     ) -> tuple[Self, FieldProjectionCartesianMonitor]:
         """Construct a local projector and Cartesian projection monitor from raw near-field data.
@@ -1287,7 +1286,13 @@ class FieldProjector(
         """
         if freq_chunk_size is not None and freq_chunk_size < 1:
             raise ValueError(f"Expected 'freq_chunk_size >= 1', got {freq_chunk_size}.")
-        validate_field_projection_monitors_2d((proj_monitor,), self.effective_simulation_size)
+        sim_size = self.effective_simulation_size
+        # A 3D simulation has nothing to check, so it skips the translation.
+        if 0 in sim_size:
+            raise_first_error(
+                validate_projection_monitor_2d(from_component(proj_monitor), sim_size=sim_size),
+                SetupError,
+            )
         if not proj_monitor.use_colocated_integration:
             if self.pts_per_wavelength not in (None, PTS_PER_WVL):
                 log.warning(

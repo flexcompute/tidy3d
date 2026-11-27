@@ -11,12 +11,12 @@ from dataclasses import dataclass
 from functools import cached_property
 from typing import TYPE_CHECKING, Any
 
-from flexcompute.core._migration.em.derivatives import (
+from flexcompute.em.derivatives import (
     PROGRAM_DIGEST_ATTR,
     ExecutionSettings,
     execute_batches,
 )
-from flexcompute.core._migration.em.derivatives.execute import merge_batch
+from flexcompute.em.derivatives.execute import merge_batch
 
 import tidy3d as td
 import tidy3d.system as system_utils
@@ -29,7 +29,7 @@ if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping, Sequence
 
     import numpy as np
-    from flexcompute.core._migration.em.derivatives import DerivativeProgram, Results
+    from flexcompute.em.derivatives import DerivativeProgram, Results
 
     from tidy3d.components.autograd import AutogradFieldMap
     from tidy3d.components.autograd.derivative_terms import Binding
@@ -61,10 +61,19 @@ class DerivativeRun:
         return self.program.digest()
 
     def stage_forward(self, simulation: td.Simulation) -> td.Simulation:
-        """The forward simulation: callback monitors (and FluxMonitor helpers), then the program's."""
+        """The forward simulation: callback monitors (and FluxMonitor helpers), then the program's.
+
+        The grid is pinned to explicit boundaries. An auto grid is re-meshed wherever it is
+        evaluated, and the last bit can differ between machines (lossy media take a complex
+        square root), while the adjoint is built on ``GridSpec.from_grid`` of this client's
+        grid. Pinning keeps the forward on that same grid, so their monitor data align.
+        """
 
         staged = simulation._with_adjoint_monitors(list(self.callback_keys))
-        return staged.updated_copy(monitors=(*staged.monitors, *self.monitors))
+        return staged.updated_copy(
+            monitors=(*staged.monitors, *self.monitors),
+            grid_spec=td.GridSpec.from_grid(simulation.grid),
+        )
 
     def for_upload(self, simulation: td.Simulation, simulation_type: str) -> td.Simulation:
         """A staged simulation as a remote gradient uploads it, carrying the program digest."""

@@ -4,7 +4,7 @@ import os
 import tempfile
 from typing import TYPE_CHECKING
 
-from flexcompute.core._migration.em.derivatives import read_results
+from flexcompute.em.derivatives import read_results
 
 import tidy3d as td
 from tidy3d.web.api.tidy3d_stub import Tidy3dStub
@@ -14,7 +14,7 @@ from tidy3d.web.core.s3utils import download_file
 from .constants import SIM_DERIVATIVE_RESULTS_FILE, SIM_FWD_FLUX_DATA_FILE
 
 if TYPE_CHECKING:
-    from flexcompute.core._migration.em.derivatives import Results
+    from flexcompute.em.derivatives import Results
 
     from tidy3d.components.types.workflow import WorkflowType
     from tidy3d.web.cache import LocalCache

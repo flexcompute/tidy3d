@@ -4,11 +4,10 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Literal
 
-from pydantic import Field, PositiveInt, model_validator
+from pydantic import Field, PositiveInt
 
 from tidy3d.components.base import cached_property
 from tidy3d.components.microwave.base import MicrowaveBaseModel
-from tidy3d.components.microwave.path_integrals.mode_plane_analyzer import ModePlaneAnalyzer
 from tidy3d.components.microwave.path_integrals.specs.impedance import (
     AutoImpedanceSpec,
     CustomImpedanceSpec,
@@ -18,12 +17,8 @@ from tidy3d.components.mode_spec import AbstractModeSpec
 from tidy3d.exceptions import SetupError
 
 if TYPE_CHECKING:
-    from tidy3d.compat import Self
     from tidy3d.components.geometry.base import Box
-    from tidy3d.components.grid.grid import Grid
     from tidy3d.components.microwave.types import ImpedanceDef
-    from tidy3d.components.structure import Structure
-    from tidy3d.components.types import Coordinate, Size, Symmetry
 
 TEM_POLARIZATION_THRESHOLD = 0.995
 QTEM_POLARIZATION_THRESHOLD = 0.95
@@ -83,8 +78,9 @@ class MicrowaveModeSpec(AbstractModeSpec, MicrowaveBaseModel):
         description="Field controls how the impedance is calculated for each mode calculated by the mode solver. "
         "Can be a single impedance specification (which will be applied to all modes) or a tuple of specifications "
         "(one per mode). The number of impedance specifications should match the number of modes field. "
-        "When an impedance specification of ``None`` is used, the impedance calculation will be "
-        "ignored for the associated mode.",
+        "Modes whose impedance specification is ``None`` retain their indices with NaN impedance, "
+        "voltage, and current values. If all impedance specifications are ``None``, the returned "
+        "mode data has ``transmission_line_data=None``.",
     )
 
     tem_polarization_threshold: float = Field(
@@ -123,47 +119,6 @@ class MicrowaveModeSpec(AbstractModeSpec, MicrowaveBaseModel):
             for impedance_spec in self._impedance_specs_as_tuple
         )
 
-    @model_validator(mode="after")
-    def check_impedance_specs_consistent_with_num_modes(self) -> Self:
-        """Check impedance specs consistency with num_modes.
-
-        Validates that:
-        1. num_modes='auto' with tuple
-        2. num_modes='auto' with single spec: must be AutoImpedanceSpec
-        3. num_modes=int with tuple: length must match
-        4. num_modes=int with single spec: allowed (applied to all modes)
-        """
-        val = self.impedance_specs
-        num_modes = self.num_modes
-
-        if num_modes == "auto":
-            if not isinstance(val, (tuple, list)):
-                if not isinstance(val, AutoImpedanceSpec):
-                    self._raise_validation_error_at_loc(
-                        SetupError(
-                            "num_modes='auto' with a single non-AutoImpedanceSpec cannot determine "
-                            "the number of modes. Provide a tuple of specs, "
-                            "or use AutoImpedanceSpec for automatic conductor detection."
-                        ),
-                        "impedance_specs",
-                    )
-            return self
-
-        # For explicit num_modes, check tuple length matches
-        if isinstance(val, (tuple, list)):
-            if len(val) != num_modes:
-                self._raise_validation_error_at_loc(
-                    SetupError(
-                        f"Given {len(val)} impedance specifications in the 'MicrowaveModeSpec', "
-                        f"but the number of modes requested is {num_modes}. Please ensure that the "
-                        "number of impedance specifications is equal to the number of modes, or provide "
-                        "a single specification to apply to all modes."
-                    ),
-                    "impedance_specs",
-                )
-
-        return self
-
     def _check_path_integrals_within_box(self, box: Box) -> None:
         """Raise SetupError if a ``CustomImpedanceSpec`` includes a path specification
         defined outside a candidate box.
@@ -181,60 +136,6 @@ class MicrowaveModeSpec(AbstractModeSpec, MicrowaveBaseModel):
                     f"the bounds of the mode solving plane. The impedance specification at index "
                     f"'{impedance_ind}' failed validation: {e}"
                 ) from e
-
-    def _validate_auto_impedance_setup(
-        self,
-        center: Coordinate,
-        size: Size,
-        colocate: bool,
-        volumetric_structures: list[Structure],
-        grid: Grid,
-        symmetry: tuple[Symmetry, Symmetry, Symmetry],
-        simulation_geometry: Box,
-        label: str = "",
-        interior_disjoint_geometries: bool = True,
-    ) -> None:
-        """Validate that auto impedance specification can be set up for the given mode plane.
-
-        Parameters
-        ----------
-        center : Coordinate
-            Center of the mode plane.
-        size : Size
-            Size of the mode plane.
-        colocate : bool
-            Whether field data is colocated.
-        volumetric_structures : list[Structure]
-            List of volumetric structures in the simulation.
-        grid : Grid
-            Simulation grid for snapping paths.
-        symmetry : tuple[Symmetry, Symmetry, Symmetry]
-            Symmetry conditions for the simulation in (x, y, z) directions.
-        simulation_geometry : Box
-            Simulation domain box used for boundary conditions.
-        label : str = ""
-            Optional label for error messages.
-        interior_disjoint_geometries : bool = True
-            If ``True``, conductors on the plane will not be overridden by other materials,
-            allowing a faster merging path that skips overlap removal.
-        """
-        if not self._using_auto_current_spec:
-            return
-        mode_plane_analyzer = ModePlaneAnalyzer(
-            center=center,
-            size=size,
-            field_data_colocated=colocate,
-        )
-        try:
-            mode_plane_analyzer.get_conductor_bounding_boxes(
-                volumetric_structures,
-                grid,
-                symmetry,
-                simulation_geometry,
-                interior_disjoint_geometries=interior_disjoint_geometries,
-            )
-        except SetupError as e:
-            raise SetupError(f"Failed to setup auto impedance specification{label}. {e!s}") from e
 
 
 class MicrowaveTerminalModeSpec(MicrowaveModeSpec):
@@ -283,61 +184,6 @@ class MicrowaveTerminalModeSpec(MicrowaveModeSpec):
         title="Terminals Mapping",
         description="Mapping from terminal (including differential pairs) labels to single-ended terminal labels.",
     )
-
-    @model_validator(mode="after")
-    def _validate_terminal_mode_spec(self) -> Self:
-        """Validate impedance definitions consistency, num_modes match, and terminals mapping."""
-        # Validate consistent impedance definitions
-        val = self.impedance_specs
-        if len(val) > 0:
-            specs = list(val.values())
-            first_definition = specs[0].impedance_definition
-            for impedance_spec in specs[1:]:
-                if impedance_spec.impedance_definition != first_definition:
-                    self._raise_validation_error_at_loc(
-                        SetupError("Inconsistent impedance definitions across terminals."),
-                        "impedance_specs",
-                    )
-
-        # Check impedance specs consistent with num_modes
-        if len(val) != self.num_modes:
-            self._raise_validation_error_at_loc(
-                SetupError(
-                    f"Given {len(val)} impedance specifications in the 'MicrowaveTerminalModeSpec', "
-                    f"but the number of modes requested is {self.num_modes}. Please ensure that the "
-                    "number of impedance specifications is equal to the number of modes."
-                ),
-                "num_modes",
-            )
-
-        # Check terminals mapping consistency with impedance specs
-        terminals_mapping = self.terminals_mapping
-        if terminals_mapping is not None:
-            if len(terminals_mapping) != len(val):
-                self._raise_validation_error_at_loc(
-                    SetupError(
-                        f"Given {len(terminals_mapping)} terminals mapping in the 'MicrowaveTerminalModeSpec', "
-                        f"but the number of impedance specifications is {len(val)}. Please ensure that the "
-                        "number of terminals mapping is equal to the number of impedance specifications."
-                    ),
-                    "terminals_mapping",
-                )
-
-            for terminal_label in terminals_mapping.values():
-                # Handle both single terminal (str) and differential pair (tuple[str, str])
-                labels_to_check = (
-                    (terminal_label,) if isinstance(terminal_label, str) else terminal_label
-                )
-                for label in labels_to_check:
-                    if label not in val.keys():
-                        self._raise_validation_error_at_loc(
-                            SetupError(
-                                f"Terminal label '{label}' is not present in the impedance specifications."
-                            ),
-                            "terminals_mapping",
-                        )
-
-        return self
 
     @cached_property
     def impedance_definition(self) -> ImpedanceDef:

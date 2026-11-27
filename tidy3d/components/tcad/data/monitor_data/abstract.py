@@ -6,6 +6,8 @@ from abc import ABC, abstractmethod
 from typing import TYPE_CHECKING
 
 import numpy as np
+import xarray as xr
+from flexcompute.em.numerical.raw import symmetry as symmetry_numerics
 from pydantic import Field, model_validator
 
 from tidy3d.components.base_sim.data.monitor_data import AbstractUnstructuredMonitorData
@@ -88,9 +90,26 @@ class HeatChargeMonitorData(AbstractUnstructuredMonitorData, ABC):
 
         new_field_components = {}
         for field, val in self.field_components.items():
+            custom_symmetry = None
+            if (
+                isinstance(val, (TriangularGridDataset, TetrahedralGridDataset))
+                and "axis" in val.values.dims
+            ):
+                axes = val.values.coords["axis"]
+                custom_symmetry = tuple(
+                    xr.DataArray(
+                        symmetry_numerics.polar_vector_symmetry_eigenvalues(axes.values, dim)
+                        * self.symmetry[dim],
+                        dims=("axis",),
+                        coords={"axis": axes.values},
+                    )
+                    for dim in range(3)
+                )
             # Unpopulated fields stay unpopulated in the expanded copy.
             new_field_components[field] = (
-                self._symmetry_expanded_copy_base(data=val) if val is not None else None
+                self._symmetry_expanded_copy_base(data=val, custom_symmetry=custom_symmetry)
+                if val is not None
+                else None
             )
 
         return self.updated_copy(

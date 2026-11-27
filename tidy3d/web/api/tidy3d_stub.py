@@ -19,6 +19,7 @@ from tidy3d.components.simulation import Simulation
 from tidy3d.components.tcad.mesher import VolumeMesher
 from tidy3d.components.tcad.simulation.heat import HeatSimulation
 from tidy3d.components.tcad.simulation.heat_charge import HeatChargeSimulation
+from tidy3d.components.thermal_system.simulation import ThermalSystemSimulation
 from tidy3d.components.types.workflow import WorkflowDataType
 from tidy3d.plugins.mode.mode_solver import ModeSolver
 from tidy3d.plugins.smatrix.component_modelers.modal import ModalComponentModeler
@@ -47,6 +48,7 @@ TYPE_MAP: dict[type, TaskType] = {
     ModeSimulation: TaskType.MODE,
     VolumeMesher: TaskType.VOLUME_MESH,
     ModalComponentModeler: TaskType.MODAL_CM,
+    ThermalSystemSimulation: TaskType.THERMAL_SYSTEM,
 }
 
 

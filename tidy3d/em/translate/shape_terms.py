@@ -14,7 +14,7 @@ from functools import partial
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
-from flexcompute.core._migration.em.derivatives import (
+from flexcompute.em.derivatives import (
     BoundaryShapeKernel,
     CollarKernel,
     CollarSampleSet,
@@ -25,7 +25,7 @@ from flexcompute.core._migration.em.derivatives import (
     ShapeSampleSet,
     SumFrequencies,
 )
-from flexcompute.core._migration.em.numerical.raw.collar import mirror_images
+from flexcompute.em.numerical.raw.collar import mirror_images
 
 from tidy3d.components.autograd.collar_diagnostics import structure_medium, warn_near_cut
 from tidy3d.components.autograd.collar_staging import invariant_axes
@@ -35,8 +35,9 @@ from tidy3d.components.autograd.derivative_utils import (
     clip_active_from_inside_check,
     contains_clip_operation,
 )
-from tidy3d.components.autograd.staging import is_pec_surface
+from tidy3d.components.autograd.staging import is_pec_surface, side_structure_pairs
 from tidy3d.components.medium.abstract_custom import AbstractCustomMedium
+from tidy3d.components.medium.two_d import Medium2D
 from tidy3d.config import config
 
 if TYPE_CHECKING:
@@ -95,14 +96,35 @@ def shape_terms(
                 if contains_clip_operation(structure.geometry)
                 else None
             )
+            media, boundary_permittivity, hidden = _boundary_media(
+                simulation, index, structure_sets, frequencies
+            )
+            if (
+                boundary_permittivity is not None
+                and not structure_sets.pec_staged
+                and all(np.all(rows >= 0) for rows in media.values())
+            ):
+                # the table holds every point's media, so no permittivity is recorded
+                permittivity = []
+                point_chunks = tuple(
+                    chunk.model_copy(update={"permittivity": ()}) for chunk in point_chunks
+                )
             kernel = BoundaryShapeKernel(
                 sample_sets=tuple(
-                    _shape_sample_set(entry, clipping_geometry, structure_sets, simulation.bounds)
-                    for entry in structure_sets.entries
+                    _shape_sample_set(
+                        entry,
+                        clipping_geometry,
+                        structure_sets,
+                        simulation.bounds,
+                        media.get(i),
+                        hidden.get(i),
+                    )
+                    for i, entry in enumerate(structure_sets.entries)
                 ),
                 point_chunks=point_chunks,
                 is_medium_pec=is_pec,
                 pec_detection_threshold=config.adjoint.pec_detection_threshold,
+                permittivity=boundary_permittivity,
                 reductions=(SumFrequencies(real=True),),
             )
             terms.append((key, kernel))
@@ -133,6 +155,77 @@ def _medium_eps_comp(medium: Any, row: int, col: int, frequency: float) -> compl
     return medium._spatial_average(medium.eps_dataarray_freq(frequency)[row], frequency)
 
 
+def _permittivity_table(simulation: Any, media: Any, frequencies: Any) -> np.ndarray:
+    """Relative permittivity tensors ``(F, M, 3, 3)`` of the structures ``media`` (``-1``: the
+    simulation medium), from the simulation definition."""
+    return np.array(
+        [
+            [
+                [
+                    [
+                        _medium_eps_comp(structure_medium(simulation, m), row, col, float(f))
+                        for col in range(3)
+                    ]
+                    for row in range(3)
+                ]
+                for m in media
+            ]
+            for f in frequencies
+        ],
+        dtype=complex,
+    )
+
+
+def _boundary_media(
+    simulation: Any, index: int, structure_sets: Any, frequencies: Any
+) -> tuple[dict[int, np.ndarray], np.ndarray | None, dict[int, np.ndarray]]:
+    """The media on either side of each staged surface point, their permittivity table, and the
+    hidden points (see ``side_structure_pairs``).
+
+    Per sample set (by entry position), ``(N, 2, 2)`` rows of the diagonal permittivity table
+    (see ``side_structure_pairs``), looked up in the simulation definition just off the surface.
+    The recorded permittivity is the grid's up to a cell off the surface, so a layer thinner
+    than that puts a third medium on one side. PEC-like, 2D and spatially varying media keep
+    the recorded permittivity (row ``-1``): the PEC terms read it, and the table holds one value
+    per medium.
+    """
+
+    staged = {
+        i: entry.sample_set
+        for i, entry in enumerate(structure_sets.entries)
+        if entry.sample_set.num_points
+    }
+    sides = side_structure_pairs(
+        [
+            (
+                np.asarray(s.points.values, dtype=float),
+                boundary_field_frame(s, simulation.bounds)[0],
+            )
+            for s in staged.values()
+        ],
+        simulation,
+        index,
+    )
+    structure_index = {i: pairs for i, (pairs, _) in zip(staged, sides)}
+    hidden = {i: mask for i, (_, mask) in zip(staged, sides)}
+    candidates = np.unique(np.concatenate([s.ravel() for s in structure_index.values()]))
+    media = [
+        m
+        for m in candidates
+        if not isinstance(
+            medium := structure_medium(simulation, m), (AbstractCustomMedium, Medium2D)
+        )
+        and not is_pec_surface(medium, simulation)
+    ]
+    if not media:
+        return {}, None, hidden
+    # row per structure index; the extra last entry is index ``-1``, the simulation medium
+    row = np.full(len(simulation.structures) + 1, -1, dtype=np.int32)
+    row[media] = np.arange(len(media))
+    diagonal = np.diagonal(_permittivity_table(simulation, media, frequencies), axis1=2, axis2=3)
+    return {i: row[index] for i, index in structure_index.items()}, diagonal.copy(), hidden
+
+
 def _collar_kernel(
     simulation: Any,
     index: int,
@@ -154,22 +247,7 @@ def _collar_kernel(
     is_pec = is_pec_surface(simulation.structures[index].medium, simulation)
     structure_indices = np.rint(np.asarray(collar.medium_structure_index.values)).astype(int)
     media, cell_media = np.unique(structure_indices, return_inverse=True)
-    permittivity = np.array(
-        [
-            [
-                [
-                    [
-                        _medium_eps_comp(structure_medium(simulation, m), row, col, float(f))
-                        for col in range(3)
-                    ]
-                    for row in range(3)
-                ]
-                for m in media
-            ]
-            for f in frequencies
-        ],
-        dtype=complex,
-    )
+    permittivity = _permittivity_table(simulation, media, frequencies)
 
     def values(data: Any) -> np.ndarray:
         return np.asarray(data.values, dtype=float)
@@ -274,9 +352,15 @@ def warn_collar_source_cuts(program: Any, adjoint_simulations: Any) -> None:
 
 
 def _shape_sample_set(
-    entry: Any, clipping_geometry: Any, structure_sets: Any, simulation_bounds: Bound
+    entry: Any,
+    clipping_geometry: Any,
+    structure_sets: Any,
+    simulation_bounds: Bound,
+    media: np.ndarray | None = None,
+    hidden: np.ndarray | None = None,
 ) -> ShapeSampleSet:
-    """What the kernel reads from one staged sample set: normals, the clip mask, PEC sampling."""
+    """What the kernel reads from one staged sample set: normals, the clip mask with hidden
+    points left inactive, PEC sampling, and the media on either side (see ``_boundary_media``)."""
 
     sample_set = entry.sample_set
     normals, perps1, perps2 = boundary_field_frame(sample_set, simulation_bounds)
@@ -288,6 +372,8 @@ def _shape_sample_set(
             spatial_coords=np.asarray(sample_set.points.values, dtype=float),
             normals=normals,
         )
+    if hidden is not None and hidden.any():
+        active = ~hidden if active is None else active & ~hidden
     pec = None
     if structure_sets.pec_staged and sample_set.num_points:
         sampling = sample_set.staging.pec_sampling
@@ -306,7 +392,9 @@ def _shape_sample_set(
             inside=side(sampling.inside),
             outside=side(sampling.outside),
         )
-    return ShapeSampleSet(key=tuple(entry.key), normals=normals, active=active, pec=pec)
+    return ShapeSampleSet(
+        key=tuple(entry.key), normals=normals, active=active, pec=pec, media=media
+    )
 
 
 def _geometry_vjps(

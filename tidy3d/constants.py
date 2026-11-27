@@ -15,7 +15,7 @@ from __future__ import annotations
 from types import MappingProxyType
 
 import numpy as np
-from flexcompute.core._migration.em.material.medium import limits as _limits
+from flexcompute.em.material.medium import limits as _limits
 
 # fundamental constants (https://physics.nist.gov)
 C_0 = 2.99792458e14

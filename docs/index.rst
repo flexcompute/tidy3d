@@ -193,7 +193,7 @@ Our Ecosystem
 
    .. grid-item-card::
       :img-top: _static/img/photonforge_overview.png
-      :link: https://docs.flexcompute.com/projects/photonforge/en/latest/
+      :link: https://docs.flexcompute.com/photonforge/latest/
       :text-align: center
       :padding: 1
       
@@ -266,7 +266,7 @@ Contents
   api/index
   ai/index
   GUI <https://tidy3d.simulation.cloud/>
-  Photonforge <https://docs.flexcompute.com/projects/photonforge/en/latest/>
+  Photonforge <https://docs.flexcompute.com/photonforge/latest/>
   extras/index
   changelog
   About our Solver <https://www.flexcompute.com/tidy3d/solver/>

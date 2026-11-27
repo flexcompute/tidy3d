@@ -6,19 +6,18 @@ from typing import TYPE_CHECKING, ClassVar, Literal
 
 import numpy as np
 import xarray as xr
-from flexcompute.core._migration.em.numerical.raw import doping as doping_numerics
-from pydantic import Field, NonNegativeFloat, PositiveFloat, field_validator, model_validator
+from flexcompute.em.numerical.raw import doping as doping_numerics
+from pydantic import Field, NonNegativeFloat, PositiveFloat, model_validator
 
 from tidy3d.components.autograd import TracedSize
 from tidy3d.components.base import cached_property
 from tidy3d.components.data.data_array import SpatialDataArray
 from tidy3d.components.geometry.base import Box
 from tidy3d.components.medium.protected import (
+    PROTECTED_IDENTIFIER_PATTERN,
     ProtectedMediumEncryptedPayload,
-    validate_protected_payload_binding,
 )
 from tidy3d.constants import MICROMETER, PERCMCUBE, inf
-from tidy3d.exceptions import ValidationError
 from tidy3d.log import log
 
 if TYPE_CHECKING:
@@ -124,8 +123,14 @@ class AbstractDopingBox(Box):
 
 class ConstantDoping(AbstractDopingBox):
     """
-    Sets constant doping :math:`N` in the specified box with a :py:attr:`~.Box.size` and :py:attr:`concentration`. For translationally invariant behavior in one dimension, the box must have infinite size in the
-    homogenous (invariant) direction.
+    Uniform doping in a box.
+
+    Notes
+    -----
+    The concentration is ``concentration`` inside the box and zero outside it. The doping boxes
+    of one ``N_a`` or ``N_d`` list of a :class:`SemiconductorMedium` add up where they overlap.
+    A doping box must have a nonzero size along every axis. An infinite size makes the box
+    unbounded along that axis.
 
     Example
     -------
@@ -141,7 +146,7 @@ class ConstantDoping(AbstractDopingBox):
     concentration: NonNegativeFloat = Field(
         default=0,
         title="Doping concentration density.",
-        description="Doping concentration density.",
+        description="Dopant concentration inside the box.",
         json_schema_extra={"units": PERCMCUBE},
     )
 
@@ -157,8 +162,7 @@ class ConstantDoping(AbstractDopingBox):
 
 
 class GaussianDoping(AbstractDopingBox):
-    """Sets a gaussian doping in the specified box. For translationally invariant behavior in one dimension, the box must have infinite size in the
-    homogenous (invariant) direction.
+    """Doping in a box that falls off with a Gaussian profile near the faces of the box.
 
     Notes
     -----
@@ -179,7 +183,12 @@ class GaussianDoping(AbstractDopingBox):
     :math:`N_{\\text{ref}}^2 / N_{\\text{max}}`, and a corner of three
     :math:`N_{\\text{ref}}^3 / N_{\\text{max}}^2`. Along an axis where the box is thinner than
     :math:`2\\,\\text{width}`, the lower face (``xmin``, ``ymin`` or ``zmin``) sets the factor where
-    the two transitions overlap.
+    the two transitions overlap, and such a box warns. An infinite size removes the transitions
+    along that axis. Use an infinite size along the normal of a 2D simulation.
+
+    ``ref_con`` must be lower than ``concentration``. The doping boxes of one ``N_a`` or ``N_d``
+    list of a :class:`SemiconductorMedium` add up where they overlap. A doping box must have a
+    nonzero size along every axis.
 
     Example
     -------
@@ -216,25 +225,23 @@ class GaussianDoping(AbstractDopingBox):
 
     concentration: PositiveFloat = Field(
         title="Concentration",
-        description="The concentration at the center of the box.",
+        description="Peak concentration :math:`N_{\\text{max}}`, reached farther than ``width`` "
+        "from every face other than the ``source`` face.",
         json_schema_extra={"units": PERCMCUBE},
     )
 
     width: PositiveFloat = Field(
         title="Width of the gaussian.",
-        description="Width of the gaussian. The concentration will transition from "
-        "``concentration`` at the center of the box to ``ref_con`` at a face "
-        "of the box in a distance equal to ``width``. ",
+        description="Distance from a face over which the concentration falls from "
+        "``concentration`` to ``ref_con`` on the face.",
         json_schema_extra={"units": MICROMETER},
     )
 
     source: Literal["xmin", "xmax", "ymin", "ymax", "zmin", "zmax"] = Field(
         default="xmin",
         title="Source face",
-        description="Specifies the side of the box acting as the source, i.e., "
-        "the face specified does not have a gaussian evolution normal to it, instead "
-        "the concentration is constant from this face. Accepted values for ``source`` "
-        "are [``xmin``, ``xmax``, ``ymin``, ``ymax``, ``zmin``, ``zmax``]",
+        description="Face of the box without a transition: along its normal the concentration "
+        "stays at its peak up to this face.",
     )
 
     # Stays a client check because it is a warning, which the construction path does not
@@ -281,11 +288,15 @@ class GaussianDoping(AbstractDopingBox):
 
 
 class CustomDoping(AbstractDopingBox):
-    """Sets a custom doping profile in the specified box.
+    """Doping in a box given by a data array.
 
-    :class:`.CustomDoping` wraps a :class:`.SpatialDataArray` as an additive doping box so
-    arbitrary spatial doping profiles can be summed with other doping boxes in ``N_a`` and
-    ``N_d``.
+    Notes
+    -----
+    ``concentration`` is interpolated onto the mesh inside the box. The doping is zero outside
+    the box and outside the coordinates of the data. Along an axis with a single coordinate the
+    data is uniform. The doping boxes of one ``N_a`` or ``N_d`` list of a
+    :class:`SemiconductorMedium` add up where they overlap. A doping box must have a nonzero
+    size along every axis.
 
     Example
     -------
@@ -317,7 +328,7 @@ class CustomDoping(AbstractDopingBox):
 
     concentration: SpatialDataArray = Field(
         title="Doping concentration data array.",
-        description="Doping concentration data array.",
+        description="Dopant concentration.",
         json_schema_extra={"units": PERCMCUBE},
     )
 
@@ -368,8 +379,8 @@ class ProtectedDopingRef(ConstantDoping):
     In :class:`.Simulation`, :class:`.ModeSimulation` and :class:`.ModeSolver`, whose solvers do
     not read doping, the reference is ignored, so a medium with a public optical part can be used
     in the optical and the charge simulation. Elsewhere protected doping is hosted-only: local
-    plots use the surrogate (with a warning), standalone volume meshing is not supported, and a
-    reference without its encrypted payload cannot be uploaded. A hosted heat and charge
+    plots use the surrogate (with a warning), a :class:`.VolumeMesher` takes no monitors (its mesh
+    is not returned), and a reference without its encrypted payload cannot be uploaded. A hosted heat and charge
     simulation with protected doping runs on the accelerated charge solver
     (``use_accelerated_solver=True``), needs a voltage sweep with at least two points and allows
     only a :class:`.SteadyCapacitanceMonitor` that covers the whole simulation
@@ -391,11 +402,13 @@ class ProtectedDopingRef(ConstantDoping):
     asset_id: str = Field(
         title="Protected Asset ID",
         description="Stable public identifier bound into the protected doping payload.",
+        pattern=PROTECTED_IDENTIFIER_PATTERN,
     )
 
     revision: str = Field(
         title="Protected Asset Revision",
         description="Immutable public revision token bound into the protected doping payload.",
+        pattern=PROTECTED_IDENTIFIER_PATTERN,
     )
 
     asset_kind: Literal["doping"] = Field(
@@ -418,20 +431,6 @@ class ProtectedDopingRef(ConstantDoping):
             "decrypt this payload with a trusted foundry runtime key."
         ),
     )
-
-    @field_validator("asset_id", "revision")
-    @classmethod
-    def _validate_non_empty_identifier(cls, value: str) -> str:
-        """Validate public identifier strings without contacting external services."""
-        if not value or value.strip() != value:
-            raise ValidationError("Protected doping identifiers must be non-empty strings.")
-        return value
-
-    @model_validator(mode="after")
-    def _validate_encrypted_payload_binding(self) -> ProtectedDopingRef:
-        """Ensure the encrypted payload is bound to this reference's asset kind and surrogate."""
-        validate_protected_payload_binding(self)
-        return self
 
     @property
     def public_surrogate(self) -> ConstantDoping:

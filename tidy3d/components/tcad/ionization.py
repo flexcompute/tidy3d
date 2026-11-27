@@ -34,20 +34,21 @@ class PearsonBardeenIonization(Tidy3dBaseModel):
         where :math:`\\Delta E_0` is the depth of the level below the conduction band edge
         :math:`E_c` (donors) or above the valence band edge :math:`E_v` (acceptors) at low doping,
         :math:`g` its degeneracy factor and :math:`T` the lattice temperature. The lowering
-        :math:`\\alpha N^{1/3}` [1]_ describes the screening of the impurity potential as the
-        doping rises; ``alpha=0`` gives a level of constant depth. A level at the band edge stays
-        largely occupied in degenerately doped material, so this law does not make heavily doped
-        material fully ionized; :class:`AltermattSchenkIonization` does, for silicon.
+        :math:`\\alpha N^{1/3}` is that of Pearson and Bardeen [1]_, and ``alpha=0`` gives a level
+        of constant depth. A level at the band edge still holds carriers in degenerately doped
+        material, so this law does not ionize heavily doped material fully.
+        :class:`AltermattSchenkIonization` does, for silicon.
 
         How the level exchanges carriers and where the ionized concentrations enter are
         described in :class:`SemiconductorMedium`.
 
         .. [1] G. L. Pearson and J. Bardeen, "Electrical properties of pure silicon and silicon
-               alloys containing boron and phosphorus," Physical Review 75, 865 (1949).
+               alloys containing boron and phosphorus," Physical Review 75(5), 865-883 (1949).
+               DOI: 10.1103/PhysRev.75.865.
 
     Note
     ----
-    Supported only by the accelerated charge solver.
+    The model is supported only by the accelerated solver.
 
     Example
     -------
@@ -60,7 +61,8 @@ class PearsonBardeenIonization(Tidy3dBaseModel):
         allow_inf_nan=False,
         title="Ionization energy",
         description="Depth :math:`\\Delta E_0` of the dopant level below the conduction band "
-        "edge for donors, or above the valence band edge for acceptors, at low doping.",
+        "edge for donors, or above the valence band edge for acceptors, at low doping. It must "
+        "be below the band gap of the medium.",
         json_schema_extra={"units": ELECTRON_VOLT},
     )
 
@@ -105,7 +107,7 @@ class AltermattSchenkIonization(Tidy3dBaseModel):
         :math:`E_v`, with :math:`x = g \\exp((E_v - E_{Fp} + \\Delta E)/k_B T)` and :math:`N_a` in
         :math:`\\Delta E` and :math:`b`. As the doping passes the Mott transition, the bound states
         merge with the band and :math:`b` falls to zero, so heavily doped silicon is fully
-        ionized; ionization is least complete near the Mott transition. With Boltzmann statistics
+        ionized. Ionization is least complete near the Mott transition. With Boltzmann statistics
         :math:`x = g\\, n\\, e^{\\Delta E / k_B T} / N_c`, which is Eq. (3a) of [1]_. The
         parameters of Table I there were fitted to measurements from 30 K to 300 K on
         uncompensated or weakly compensated silicon, and are:
@@ -150,11 +152,12 @@ class AltermattSchenkIonization(Tidy3dBaseModel):
         described in :class:`SemiconductorMedium`.
 
         .. [1] A. Schenk, P. P. Altermatt, and B. Schmithüsen, "Physical model of incomplete
-               ionization for silicon device simulation," Proceedings of SISPAD 2006, pp. 51-54.
+               ionization for silicon device simulation," Proceedings of SISPAD 2006, pp. 51-54
+               (2006). DOI: 10.1109/SISPAD.2006.282836.
 
     Note
     ----
-    Supported only by the accelerated charge solver.
+    The model is supported only by the accelerated solver.
 
     Example
     -------
@@ -168,7 +171,8 @@ class AltermattSchenkIonization(Tidy3dBaseModel):
         allow_inf_nan=False,
         title="Ionization energy",
         description="Depth :math:`\\Delta E_0` of the dopant level below the conduction band "
-        "edge for donors, or above the valence band edge for acceptors, at low doping.",
+        "edge for donors, or above the valence band edge for acceptors, at low doping. It must "
+        "be below the band gap of the medium.",
         json_schema_extra={"units": ELECTRON_VOLT},
     )
 
@@ -220,9 +224,11 @@ class IonizationSite(Tidy3dBaseModel):
 
         .. [1] S. Kagamihara, H. Matsuura, T. Hatakeyama, T. Watanabe, M. Kushibe, T. Shinohe and
                K. Arai, "Parameters required to simulate electric characteristics of SiC devices
-               for n-type 4H-SiC," Journal of Applied Physics 96, 5601 (2004).
+               for n-type 4H-SiC," Journal of Applied Physics 96(10), 5601-5606 (2004).
+               DOI: 10.1063/1.1798399.
 
-        .. [2] J. Burin et al., "TCAD parameters for 4H-SiC: a review," arXiv:2410.06798 (2024).
+        .. [2] J. Burin, P. Gaggl, S. Waid, A. Gsponer, and T. Bergauer, "TCAD parameters for
+               4H-SiC: a review," arXiv:2410.06798 (2024).
 
     Example
     -------
@@ -271,13 +277,15 @@ class MultiSiteIonization(Tidy3dBaseModel):
 
         .. [1] S. Kagamihara, H. Matsuura, T. Hatakeyama, T. Watanabe, M. Kushibe, T. Shinohe and
                K. Arai, "Parameters required to simulate electric characteristics of SiC devices
-               for n-type 4H-SiC," Journal of Applied Physics 96, 5601 (2004).
+               for n-type 4H-SiC," Journal of Applied Physics 96(10), 5601-5606 (2004).
+               DOI: 10.1063/1.1798399.
 
-        .. [2] J. Burin et al., "TCAD parameters for 4H-SiC: a review," arXiv:2410.06798 (2024).
+        .. [2] J. Burin, P. Gaggl, S. Waid, A. Gsponer, and T. Bergauer, "TCAD parameters for
+               4H-SiC: a review," arXiv:2410.06798 (2024).
 
     Note
     ----
-    Supported only by the accelerated charge solver.
+    The model is supported only by the accelerated solver.
 
     Example
     -------

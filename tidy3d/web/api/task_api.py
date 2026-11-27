@@ -19,9 +19,10 @@ from tidy3d.components.medium.protected import (
     protected_asset_refs,
     warn_protected_surrogate,
 )
-from tidy3d.components.mode.mode_solver import ModeSolver
+from tidy3d.components.mode.mode_solver import ModeSolver, warn_mode_solver_deprecated
 from tidy3d.components.mode.simulation import ModeSimulation
 from tidy3d.components.simulation import Simulation
+from tidy3d.components.tcad.mesher import VolumeMesher
 from tidy3d.components.tcad.simulation.heat_charge import HeatChargeSimulation, TCADAnalysisTypes
 from tidy3d.config import config
 from tidy3d.exceptions import DataError, WebError, format_chained_exception_message
@@ -88,8 +89,13 @@ RUN_REFRESH_TIME = 1.0
 SIM_FILE_JSON = "simulation.json"
 
 GUI_SUPPORTED_TASK_TYPES = ["FDTD", "MODE_SOLVER", "HEAT", "TERMINAL_CM"]
-BETA_TASK_TYPES = ["HEAT", "EME", "HEAT_CHARGE", "VOLUME_MESH"]
-RUN_PROGRESS_TASK_TYPES = {TaskType.EME.name, TaskType.MODE.name, TaskType.MODE_SOLVER.name}
+BETA_TASK_TYPES = ["HEAT", "EME", "HEAT_CHARGE", "VOLUME_MESH", "THERMAL_SYSTEM"]
+RUN_PROGRESS_TASK_TYPES = {
+    TaskType.EME.name,
+    TaskType.MODE.name,
+    TaskType.MODE_SOLVER.name,
+    TaskType.THERMAL_SYSTEM.name,
+}
 SOLVER_NAME = {
     "FDTD": "FDTD",
     "MODE_SOLVER": "Mode",
@@ -98,6 +104,7 @@ SOLVER_NAME = {
     "HEAT": "Heat",
     "HEAT_CHARGE": "HeatCharge",
     "VOLUME_MESH": "VolumeMesher",
+    "THERMAL_SYSTEM": "ThermalSystem",
 }
 
 _PRODUCT_MODEL_OUTSIDE_PRODUCT_WEB_MESSAGE = (
@@ -188,6 +195,7 @@ DEFAULT_DATA_FILENAME = {
     TaskType.HEAT.name: "simulation_data.hdf5",
     TaskType.HEAT_CHARGE.name: "simulation_data.hdf5",
     TaskType.VOLUME_MESH.name: "simulation_data.hdf5",
+    TaskType.THERMAL_SYSTEM.name: "simulation_data.hdf5",
     TaskType.MODAL_CM.name: "cm_data.hdf5",
     TaskType.TERMINAL_CM.name: "cm_data.hdf5",
     MODELER_GROUP_TASK_TYPE: "cm_data.hdf5",
@@ -539,7 +547,7 @@ def restore_simulation_if_cached(
     cached_task_id = None
     if simulation_cache is not None:
         sim_for_cache = simulation
-        if isinstance(simulation, ModeSolver | ModeSimulation):
+        if isinstance(simulation, ModeSolver):
             sim_for_cache = get_reduced_simulation(simulation, reduce_simulation)
         entry = simulation_cache.try_fetch(simulation=sim_for_cache, verbose=verbose)
         if entry is not None and any(
@@ -680,6 +688,8 @@ def _upload(
     """Private upload implementation with optional internal sidecar artifacts."""
     _raise_if_upload_container(simulation)
 
+    if isinstance(simulation, ModeSolver):
+        warn_mode_solver_deprecated()
     protected_input = has_protected_media(simulation)
     if isinstance(simulation, ModeSolver) and protected_input:
         raise WebError(
@@ -687,11 +697,11 @@ def _upload(
             "Use hosted ModeSimulation through tidy3d.web instead."
         )
     if protected_input and not isinstance(
-        simulation, Simulation | ModeSimulation | HeatChargeSimulation
+        simulation, Simulation | ModeSimulation | HeatChargeSimulation | VolumeMesher
     ):
         raise WebError(
             "Protected media are only supported for hosted FDTD Simulation, hosted "
-            "ModeSimulation and hosted heat and charge simulation uploads."
+            "ModeSimulation, and hosted heat, charge and volume-meshing uploads."
         )
 
     if _active_product_protocol() is None and is_foreign_model(simulation):

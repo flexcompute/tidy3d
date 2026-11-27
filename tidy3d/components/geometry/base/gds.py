@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
-import pathlib
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
-import shapely
+from flexcompute.geometry import gds as core_gds
+from flexcompute.geometry.base import warnings_to
+from flexcompute.geometry.polygons import UnsupportedShapeError
+from flexcompute.geometry.polyslab import SlabRuleError
 
 from tidy3d._optional_imports import verify_packages_import
 from tidy3d.exceptions import (
@@ -13,19 +15,15 @@ from tidy3d.exceptions import (
     Tidy3dError,
     Tidy3dImportError,
     Tidy3dKeyError,
-    ValidationError,
     format_chained_exception_message,
 )
 from tidy3d.log import log
 
-from .constants import POLY_GRID_SIZE
-
 if TYPE_CHECKING:
-    from collections.abc import Iterable
     from os import PathLike
 
     from gdstk import Cell
-    from numpy.typing import ArrayFloat2D, NDArray
+    from numpy.typing import ArrayFloat2D
     from pydantic import NonNegativeInt, PositiveFloat
 
     from tidy3d.components.types import Axis, PlanePosition, Shapely
@@ -60,29 +58,10 @@ def load_gds_vertices_gdstk(
     list[ArrayFloat2D]
         List of polygon vertices
     """
-
-    # apply desired scaling and load the polygon vertices
-    if gds_dtype is not None:
-        # if both layer and datatype are specified, let gdstk do the filtering for better
-        # performance on large layouts
-        all_vertices = [
-            polygon.scale(gds_scale).points
-            for polygon in gds_cell.get_polygons(layer=gds_layer, datatype=gds_dtype)
-        ]
-    else:
-        all_vertices = [
-            polygon.scale(gds_scale).points
-            for polygon in gds_cell.get_polygons()
-            if polygon.layer == gds_layer
-        ]
-    # make sure something got loaded, otherwise error
-    if not all_vertices:
-        raise Tidy3dKeyError(
-            f"Couldn't load gds_cell, no vertices found at gds_layer={gds_layer} "
-            f"with specified gds_dtype={gds_dtype}."
-        )
-
-    return all_vertices
+    try:
+        return core_gds.layer_vertices(gds_cell, gds_layer, gds_dtype, gds_scale)
+    except LookupError as error:
+        raise Tidy3dKeyError(str(error)) from None
 
 
 @verify_packages_import(["gdstk"])
@@ -98,7 +77,7 @@ def from_gds(
     reference_plane: PlanePosition = "middle",
     merge_adjacent: bool = False,
 ) -> Geometry:
-    """Import a ``gdstk.Cell`` and extrude it into a GeometryGroup.
+    """Import a ``gdstk.Cell`` and extrude its polygons into a Geometry.
 
     Parameters
     ----------
@@ -128,16 +107,21 @@ def from_gds(
         has no effect if ``sidewall_angle == 0``.
     merge_adjacent : bool = False
         Merge polygons that become fractured into multiple adjacent GDS polygons, for example
-        due to the GDS vertex limit. Enable to import those fragments as a single merged shape.
+        due to the GDS vertex limit. Enable to import those fragments as a single merged shape,
+        preserving any holes created by merging.
 
     Returns
     -------
     :class:`~tidy3d.Geometry`
-        Geometries created from the 2D data.
+        A single Geometry, which may be a GeometryGroup or ClipOperation, rather than
+        the list of PolySlabs returned by :meth:`.PolySlab.from_gds`.
+
+    Notes
+    -----
+    This importer preserves holes. Individual polygons that collapse during cleanup or
+    fail conversion are skipped with a warning; if none remain, it raises :class:`.SetupError`.
     """
     import gdstk
-
-    from .core import Geometry
 
     if not isinstance(gds_cell, gdstk.Cell):
         # Check if it might be a gdstk cell but gdstk is not found (should be caught by decorator)
@@ -148,81 +132,35 @@ def from_gds(
             )
         raise Tidy3dImportError("Argument 'gds_cell' must be an instance of 'gdstk.Cell'.")
 
-    def iter_import_shapes(shape: Shapely) -> Iterable[Shapely]:
-        if shape.is_empty:
-            return
-        if shape.geom_type in {"MultiPolygon", "GeometryCollection"}:
-            for subshape in shape.geoms:
-                yield from iter_import_shapes(subshape)
+    from tidy3d.em.translate.geometry import from_core
+
+    with log as consolidated_logger, warnings_to(consolidated_logger.warning):
+        try:
+            record = core_gds.from_gds(
+                gds_cell,
+                axis,
+                slab_bounds,
+                gds_layer,
+                gds_dtype,
+                gds_scale,
+                dilation,
+                sidewall_angle,
+                reference_plane,
+                merge_adjacent,
+            )
+        except core_gds.MissingLayerError as error:
+            raise Tidy3dKeyError(str(error)) from None
+        except (core_gds.GdsImportError, SlabRuleError) as error:
+            failure = error
         else:
-            yield shape
-
-    def cleaned_shape(vertices: NDArray, consolidated_logger: Any) -> Shapely | None:
-        shape = shapely.set_precision(shapely.Polygon(vertices).buffer(0), POLY_GRID_SIZE)
-        if shape.is_empty:
-            consolidated_logger.warning(
-                "A GDS polygon collapsed during topology cleanup in "
-                "'Geometry.from_gds()' and will be skipped."
-            )
-            return None
-        return shape
-
-    geometries = []
-    with log as consolidated_logger:
-        gds_loader_fn = Geometry.load_gds_vertices_gdstk
-        all_vertices = gds_loader_fn(gds_cell, gds_layer, gds_dtype, gds_scale)
-
-        if merge_adjacent:
-            shapes = []
-            for vertices in all_vertices:
-                shape = cleaned_shape(vertices, consolidated_logger)
-                if shape is not None:
-                    shapes.append(shape)
-
-            if len(shapes) > 1:
-                shapes = [shapely.set_precision(shapely.union_all(shapes), POLY_GRID_SIZE)]
-
-            import_shapes = (
-                import_shape for shape in shapes for import_shape in iter_import_shapes(shape)
-            )
-        else:
-            import_shapes = (
-                import_shape
-                for vertices in all_vertices
-                for shape in [cleaned_shape(vertices, consolidated_logger)]
-                if shape is not None
-                for import_shape in iter_import_shapes(shape)
-            )
-
-        from tidy3d.components.geometry import utils as geometry_utils
-
-        for import_shape in import_shapes:
-            try:
-                geometries.append(
-                    geometry_utils.from_shapely(
-                        import_shape,
-                        axis,
-                        slab_bounds,
-                        dilation,
-                        sidewall_angle,
-                        reference_plane,
-                    )
-                )
-            except ValidationError as error:
-                consolidated_logger.warning(str(error))
-            except Tidy3dError as error:
-                consolidated_logger.warning(str(error))
-    if not geometries:
-        raise SetupError(
-            "Couldn't import any valid geometries from 'gds_cell' at "
-            f"gds_layer={gds_layer} with specified gds_dtype={gds_dtype}. "
-            "All polygons were skipped during cleanup or failed conversion."
-        )
-    if len(geometries) == 1:
-        return geometries[0]
-    from .geometry_group import GeometryGroup
-
-    return GeometryGroup(geometries=geometries)
+            return from_core(record)
+    # built after the block: a Tidy3D error, or a slab's rule error, logs itself when built,
+    # and inside the block the log emits only its first message, so a collapse warning would
+    # hide it
+    if isinstance(failure, SlabRuleError):
+        # Tidy3D's own slab raises at the field that breaks the rule, as on master
+        from_core(failure.record)
+    raise SetupError(str(failure))
 
 
 def from_shapely(
@@ -297,27 +235,11 @@ def to_gdstk(
     List
         List of `gdstk.Polygon`.
     """
-    import gdstk
-
     shapes = self.intersections_plane(x=x, y=y, z=z)
-    polygons = []
-    for shape in shapes:
-        from tidy3d.components.geometry import utils as geometry_utils
-
-        for vertices in geometry_utils.vertices_from_shapely(shape):
-            if len(vertices) == 1:
-                polygons.append(gdstk.Polygon(vertices[0], gds_layer, gds_dtype))
-            else:
-                polygons.extend(
-                    gdstk.boolean(
-                        vertices[:1],
-                        vertices[1:],
-                        "not",
-                        layer=gds_layer,
-                        datatype=gds_dtype,
-                    )
-                )
-    return polygons
+    try:
+        return core_gds.gdstk_polygons(shapes, gds_layer, gds_dtype)
+    except UnsupportedShapeError as error:
+        raise Tidy3dError(str(error)) from None
 
 
 @verify_packages_import(["gdstk"])
@@ -399,7 +321,7 @@ def to_gds_file(
         ``max_abs_coord / (2**31 - 1)``.
     """
     try:
-        import gdstk
+        import gdstk  # noqa: F401
     except ImportError as e:
         raise Tidy3dImportError(
             format_chained_exception_message(
@@ -421,10 +343,4 @@ def to_gds_file(
         gds_precision=gds_precision,
         context="Geometry.to_gds_file()",
     )
-    library = gdstk.Library(unit=1e-6, precision=gds_precision * 1e-6)
-    cell = library.new_cell(gds_cell_name)
-    if polygons:
-        cell.add(*polygons)
-    fname = pathlib.Path(fname)
-    fname.parent.mkdir(parents=True, exist_ok=True)
-    library.write_gds(fname)
+    core_gds.write_gds(polygons, fname, cell_name=gds_cell_name, precision=gds_precision)

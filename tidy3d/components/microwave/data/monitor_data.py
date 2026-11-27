@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 import xarray as xr
+from flexcompute.em.numerical.raw import microwave as microwave_numerics
 from pydantic import Field
 
 from tidy3d.components.base import cached_property
@@ -256,8 +257,9 @@ class MicrowaveModeDataBase(MicrowaveBaseModel):
         default=None,
         title="Transmission Line Data",
         description="Additional data relevant to transmission lines in RF and microwave applications, "
-        "like characteristic impedance. This field is populated when a :class:`~tidy3d.rf.MicrowaveModeSpec` has "
-        "been used to set up the monitor or mode solver.",
+        "like characteristic impedance. This field is None when no :class:`~tidy3d.rf.MicrowaveModeSpec` "
+        "is used or all its impedance specifications are None. Otherwise, modes whose impedance "
+        "specification is None retain their indices with NaN impedance, voltage, and current values.",
     )
 
     transmission_line_terminal_data: TransmissionLineTerminalDataset | None = Field(
@@ -416,7 +418,7 @@ class MicrowaveModeDataBase(MicrowaveBaseModel):
 
         .. math::
 
-           Z_{\rm wave} = \frac{\int |E_t|^2 \, {\rm d}S}{2 P}.
+           Z_{\rm wave} = \frac{\int |E_t|^2 \, {\rm d}S}{2 P^*}.
 
         where :math:`E_t` is the transverse electric field and :math:`P` is the complex power flow.
         """
@@ -443,9 +445,9 @@ class MicrowaveModeDataBase(MicrowaveBaseModel):
             intensity_E2 = (np.abs(e2) ** 2 * dS_E2H1).sum(dim=self._tangential_dims)
             tangential_intensity = intensity_E1 + intensity_E2
 
-        direction = self.monitor.store_fields_direction
+        direction = self.monitor._store_fields_direction
         P = self.complex_flux if direction == "+" else -self.complex_flux
-        Z_wave = tangential_intensity / P / 2
+        Z_wave = microwave_numerics.wave_impedance(tangential_intensity, P)
         return ImpedanceFreqModeDataArray(Z_wave.values, coords=self.flux.coords)
 
     def _classify_mode(self, mode_index: int) -> ModeClassification:
