@@ -24,11 +24,14 @@ if TYPE_CHECKING:
     from tidy3d.plugins.autograd.types import KernelType
 
 _GAUSSIAN_SIGMA_SCALE = 0.445  # empirically matches conic kernel response in 1D/2D tests
+# numpy.pad mode names (used by ``pad`` and ``convolve``) -> scipy.ndimage mode names.
+# numpy "reflect" (edge not repeated) is scipy "mirror"; numpy "symmetric" (edge repeated) is
+# scipy "reflect".
 _GAUSSIAN_PADDING_MAP = {
     "constant": "constant",
     "edge": "nearest",
-    "reflect": "reflect",
-    "symmetric": "mirror",
+    "reflect": "mirror",
+    "symmetric": "reflect",
     "wrap": "wrap",
 }
 
@@ -156,8 +159,9 @@ class GaussianFilter(AbstractFilter):
     Notes
     -----
     Padding modes ``'constant'``, ``'edge'``, ``'reflect'``, ``'symmetric'``, and ``'wrap'`` are
-    supported. Modes ``'edge'`` and ``'symmetric'`` are internally mapped to the SciPy equivalents
-    ``'nearest'`` and ``'mirror'`` respectively. The default ``sigma_scale`` of 0.445 was tuned to
+    supported, with the same meaning as in ``numpy.pad`` and the other filters. Modes ``'edge'``,
+    ``'reflect'`` and ``'symmetric'`` are internally mapped to the SciPy equivalents ``'nearest'``,
+    ``'mirror'`` and ``'reflect'`` respectively. The default ``sigma_scale`` of 0.445 was tuned to
     match the conic kernel when expressed in pixel radius. The ``normalize`` flag inherited from
     :class:`AbstractFilter` is ignored because the separable Gaussian implementation always returns
     a unit-sum kernel; setting it to ``False`` has no effect.
