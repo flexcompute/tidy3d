@@ -28,7 +28,7 @@ on:
         default: true
         type: boolean
       prerelease:
-        description: "Mark the GitHub release as a prerelease"
+        description: "Mark as a prerelease even without an rc suffix (rc tags are automatic)"
         required: false
         default: false
         type: boolean
@@ -165,4 +165,4 @@ jobs:
           target_commitish: ${{ env.TARGET_REF }}
           body_path: RELEASE_NOTES.md
           draft: ${{ github.event.inputs.draft == 'true' }}
-          prerelease: ${{ github.event.inputs.prerelease == 'true' }}
+          prerelease: ${{ inputs.prerelease || contains(env.RELEASE_TAG, 'rc') }}
