@@ -23,7 +23,9 @@ validates a design for fabrication.
 
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from typing import Any
 
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
@@ -33,6 +35,7 @@ __all__ = [
     "check_group_delay",
     "group_delay_from_phase",
     "group_delay_from_sparameter",
+    "group_delay_from_sparameters",
     "group_delay_metadata",
     "phase_compensation_rad",
 ]
@@ -156,6 +159,56 @@ def group_delay_from_sparameter(
         raise ValueError(msg)
     phase = np.unwrap(np.angle(values))
     return group_delay_from_phase(wavelength, phase)
+
+
+def group_delay_from_sparameters(
+    sp: Mapping[str, Any],
+    keys: Sequence[str] | None = None,
+    wavelength_key: str = "wavelengths",
+) -> dict[str, NDArray[np.float64]]:
+    """Compute group delay for every port pair in an S-parameter dict.
+
+    This is the dict-level counterpart of
+    :func:`group_delay_from_sparameter`, for S-parameter dictionaries
+    as exported by simulation tooling: ``sp[wavelength_key]`` holds
+    wavelengths in um and every other key (for example
+    ``"o1@0,o2@0"``) holds a complex S-parameter array.
+
+    Args:
+        sp: S-parameter dictionary with wavelengths in um under
+            ``wavelength_key`` and complex S-parameter arrays under
+            port-pair keys.
+        keys: Port-pair keys to process. Defaults to every key other
+            than ``wavelength_key``.
+        wavelength_key: Key holding the wavelength array, in um.
+
+    Returns:
+        Dictionary with the wavelength array under ``wavelength_key``
+        and the group delay in fs under each processed port-pair key,
+        in the input wavelength order.
+
+    Raises:
+        ValueError: If ``wavelength_key`` or a requested key is
+            missing, or any spectrum fails validation in
+            :func:`group_delay_from_sparameter`.
+    """
+    if wavelength_key not in sp:
+        msg = f"Did not find {wavelength_key!r} in {list(sp.keys())}"
+        raise ValueError(msg)
+    wavelength = _as_finite_1d(sp[wavelength_key], "wavelength_um")
+    _check_wavelength(wavelength)
+    selected = (
+        tuple(key for key in sp if key != wavelength_key)
+        if keys is None
+        else tuple(keys)
+    )
+    delays: dict[str, NDArray[np.float64]] = {wavelength_key: wavelength}
+    for key in selected:
+        if key not in sp:
+            msg = f"Did not find {key!r} in {list(sp.keys())}"
+            raise ValueError(msg)
+        delays[key] = group_delay_from_sparameter(wavelength, sp[key])
+    return delays
 
 
 def group_delay_metadata(
