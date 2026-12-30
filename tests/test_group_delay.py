@@ -8,6 +8,7 @@ from tidy3d.plugins.smatrix.group_delay import (
     check_group_delay,
     group_delay_from_phase,
     group_delay_from_sparameter,
+    group_delay_from_sparameters,
     group_delay_metadata,
     phase_compensation_rad,
 )
@@ -116,3 +117,27 @@ def test_metadata_check_and_compensation_reject_bad_input() -> None:
         phase_compensation_rad(np.inf, 0.796, 100.0)
     with pytest.raises(ValueError, match="finite"):
         phase_compensation_rad(10e9, np.nan, 100.0)
+
+
+def test_group_delay_from_sparameters_dict() -> None:
+    wavelength_um, phase_rad = _linear_phase()
+    sp = {
+        "wavelengths": wavelength_um,
+        "o1@0,o2@0": np.exp(1j * phase_rad),
+        "o1@0,o3@0": np.exp(1j * phase_rad * 2),
+    }
+    delays = group_delay_from_sparameters(sp)
+    np.testing.assert_allclose(delays["wavelengths"], wavelength_um)
+    np.testing.assert_allclose(delays["o1@0,o2@0"], 100.0, atol=1e-6)
+    np.testing.assert_allclose(delays["o1@0,o3@0"], 200.0, atol=1e-6)
+    selected = group_delay_from_sparameters(sp, keys=["o1@0,o3@0"])
+    assert list(selected) == ["wavelengths", "o1@0,o3@0"]
+
+
+def test_group_delay_from_sparameters_rejects_bad_input() -> None:
+    wavelength_um, phase_rad = _linear_phase()
+    sp = {"wavelengths": wavelength_um, "o1@0,o2@0": np.exp(1j * phase_rad)}
+    with pytest.raises(ValueError, match="Did not find"):
+        group_delay_from_sparameters(sp, keys=["o1@0,o9@0"])
+    with pytest.raises(ValueError, match="Did not find"):
+        group_delay_from_sparameters({"o1@0,o2@0": np.exp(1j * phase_rad)})
