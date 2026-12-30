@@ -13,6 +13,7 @@ from tidy3d.plugins.smatrix.group_delay import (
     check_group_delay,
     group_delay_from_phase,
     group_delay_from_sparameter,
+    group_delay_from_sparameters,
     group_delay_metadata,
     phase_compensation_rad,
 )
@@ -59,6 +60,7 @@ __all__ = [
     "check_group_delay",
     "group_delay_from_phase",
     "group_delay_from_sparameter",
+    "group_delay_from_sparameters",
     "group_delay_metadata",
     "phase_compensation_rad",
 ]
