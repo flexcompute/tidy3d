@@ -8,6 +8,14 @@ from tidy3d.plugins.smatrix.component_modelers.types import ComponentModelerType
 from tidy3d.plugins.smatrix.data.data_array import ModalPortDataArray
 from tidy3d.plugins.smatrix.data.modal import ModalComponentModelerData
 from tidy3d.plugins.smatrix.data.types import ComponentModelerDataType
+from tidy3d.plugins.smatrix.group_delay import (
+    GroupDelayCheck,
+    check_group_delay,
+    group_delay_from_phase,
+    group_delay_from_sparameter,
+    group_delay_metadata,
+    phase_compensation_rad,
+)
 from tidy3d.plugins.smatrix.ports.modal import AstigmaticGaussianPort, GaussianPort, Port
 
 ComponentModeler = ModalComponentModeler
@@ -43,8 +51,14 @@ __all__ = [
     "ComponentModelerDataType",
     "ComponentModelerType",
     "GaussianPort",
+    "GroupDelayCheck",
     "ModalComponentModeler",
     "ModalComponentModelerData",
     "ModalPortDataArray",
     "Port",
+    "check_group_delay",
+    "group_delay_from_phase",
+    "group_delay_from_sparameter",
+    "group_delay_metadata",
+    "phase_compensation_rad",
 ]
